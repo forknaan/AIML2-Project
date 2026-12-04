@@ -11,7 +11,7 @@ A real-time 10 Hz 2D top-down social deduction environment ("Mini-Among Us") wit
 
 ## AI Architecture & Team Roadmap
 
-See **[ARCHITECTURE_PLAN.md](ARCHITECTURE_PLAN.md)** for the finalized experimental question (`E1`–`E4` evidence sweep), MVP Crewmate-first roadmap, parallel vs. sequential team tracks, literal from-scratch algorithms (**RRT\*** collision-free motion planning, **Hierarchical A3C** tactical RL, and **4-Tier Naive Bayes / Bayesian Network with Human-Like Forgetting**), Model Card risk analysis, and per-module verification checklists.
+See **[ARCHITECTURE_PLAN.md](ARCHITECTURE_PLAN.md)** for the finalized experimental question (`E1`–`E4` evidence sweep), MVP Crewmate-first roadmap, parallel vs. sequential team tracks, literal from-scratch 07-380 algorithms (**RRT\*** collision-free motion planning, **A3C + RRT\*** tactical RL, and **4-Tier Naive Bayes / Bayesian Network with MAP estimation, Likelihood Weighted Sampling & Exponential Forgetting**), Model Card risk analysis, and per-module verification checklists.
 
 ## Controls (Map Phase)
 
