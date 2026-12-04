@@ -30,6 +30,7 @@ from engine import (
     IMPOSTOR_VISION,
     INITIAL_KILL_COOLDOWN,
     KILL_RANGE,
+    LIGHTS_FIX_DURATION_RANGE,
     LIGHTS_PANEL_POS,
     MiniAmongUsEngine,
     PLAYERS,
@@ -39,6 +40,7 @@ from engine import (
     ROOM_CENTERS,
     SABOTAGE_COOLDOWN,
     TASK_DURATION,
+    TASK_DURATION_RANGES,
     TASK_WIN_THRESHOLD,
     TASKS_PER_CREWMATE,
     VENTS,
@@ -149,23 +151,54 @@ def test_realtime_cooldowns_tasks_and_witnesses() -> None:
     assert len(eng.bodies) == 1
     assert any(e["type"] == "SAW_KILL" and e["player"] == "P2" for e in eng.events_log)
 
-    # Task channeling (5.0s) and movement cancel
+    # Task channeling (randomized per mini-game range) and movement cancel
     st = eng.assigned_tasks["P3"][0]
+    lo, hi = TASK_DURATION_RANGES[st["room"]]
     eng.positions["P3"] = (st["x"], st["y"])
     eng.step({"P3": {"interact": True}}, dt=0.1)
     assert eng.is_doing_task["P3"]
+    assert lo <= eng.active_task_duration["P3"] <= hi
     # Moving cancels task
     eng.step({"P3": {"d": True}}, dt=0.1)
     assert not eng.is_doing_task["P3"]
     assert eng.task_progress["P3"] == 0.0
 
-    # Complete task by holding still for 5.0s (50 ticks)
+    # Complete task by holding still for the sampled mini-game duration
     eng.positions["P3"] = (st["x"], st["y"])
     eng.step({"P3": {"interact": True}}, dt=0.1)
-    for _ in range(49):
+    sampled_dur = eng.active_task_duration["P3"]
+    assert lo <= sampled_dur <= hi
+    ticks_needed = int(round(sampled_dur / 0.1))
+    for _ in range(ticks_needed - 2):
         eng.step({}, dt=0.1)
+    assert eng.is_doing_task["P3"]
+    assert eng.tasks_completed_total == 0
+    eng.step({}, dt=0.1)
     assert not eng.is_doing_task["P3"]
     assert eng.tasks_completed_total == 1
+
+    # Verify deterministic seeding & variability across draws for mini-game timers
+    eng_a = _controlled_engine(impostor="P0")
+    eng_b = _controlled_engine(impostor="P0")
+    st_a = eng_a.assigned_tasks["P3"][0]
+    st_b = eng_b.assigned_tasks["P3"][0]
+    assert st_a["station_id"] == st_b["station_id"]
+    eng_a.positions["P3"] = (st_a["x"], st_a["y"])
+    eng_b.positions["P3"] = (st_b["x"], st_b["y"])
+    eng_a.step({"P3": {"interact": True}}, dt=0.1)
+    eng_b.step({"P3": {"interact": True}}, dt=0.1)
+    assert eng_a.active_task_duration["P3"] == eng_b.active_task_duration["P3"]
+
+    drawn_durations = set()
+    for _ in range(25):
+        d = eng_a._sample_task_duration(st_a["station_id"])
+        assert TASK_DURATION_RANGES[st_a["room"]][0] <= d <= TASK_DURATION_RANGES[st_a["room"]][1]
+        drawn_durations.add(d)
+    assert len(drawn_durations) > 1
+    assert all(
+        LIGHTS_FIX_DURATION_RANGE[0] <= eng_a._sample_lights_fix_duration() <= LIGHTS_FIX_DURATION_RANGE[1]
+        for _ in range(15)
+    )
 
     # Vent test: P0 at Vent_Medbay (135, 265) with P2 nearby (200, 265), vents to Admin (1065, 265)
     v_med = VENTS[0]

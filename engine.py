@@ -53,9 +53,17 @@ KILL_COOLDOWN_AFTER_KILL: float = POST_KILL_COOLDOWN
 EMERGENCY_COOLDOWN_START: float = 15.0
 VENT_COOLDOWN: float = 2.0
 TASK_DURATION: float = 5.0
+TASK_DURATION_RANGES: dict[str, tuple[float, float]] = {
+    "Admin": (3.0, 5.5),       # Keypad code mini-game
+    "Medbay": (3.5, 6.5),      # 1-to-5 sequence mini-game
+    "Reactor": (3.5, 6.5),     # 1-to-5 sequence mini-game
+    "Storage": (4.0, 7.0),     # Match 3 wires mini-game
+    "Electrical": (4.0, 7.0),  # Match 3 wires mini-game
+}
 SABOTAGE_COOLDOWN: float = 25.0
 SABOTAGE_INITIAL_COOLDOWN: float = 8.0
 BOT_FIX_LIGHTS_DURATION: float = 2.0
+LIGHTS_FIX_DURATION_RANGE: tuple[float, float] = (1.5, 3.0)
 
 CREWMATE_VISION: float = 220.0
 CREWMATE_LIGHTS_OUT_VISION: float = 85.0
@@ -554,10 +562,12 @@ class MiniAmongUsEngine:
         self.lights_out: bool = False
         self.sabotage_cooldown: float = SABOTAGE_INITIAL_COOLDOWN
         self.fixing_lights_progress: dict[str, float] = {}
+        self.active_lights_fix_duration: dict[str, float] = {}
 
         self.is_doing_task: dict[str, bool] = {}
         self.active_station: dict[str, str | None] = {}
         self.task_progress: dict[str, float] = {}
+        self.active_task_duration: dict[str, float] = {}
         self.last_room: dict[str, str] = {}
         self.prev_visible: dict[str, set[str]] = {}
         self.round_sightings: dict[str, list[dict[str, Any]]] = {}
@@ -643,10 +653,12 @@ class MiniAmongUsEngine:
         self.lights_out = False
         self.sabotage_cooldown = SABOTAGE_INITIAL_COOLDOWN
         self.fixing_lights_progress = {p: 0.0 for p in PLAYERS}
+        self.active_lights_fix_duration = {p: BOT_FIX_LIGHTS_DURATION for p in PLAYERS}
 
         self.is_doing_task = {p: False for p in PLAYERS}
         self.active_station = {p: None for p in PLAYERS}
         self.task_progress = {p: 0.0 for p in PLAYERS}
+        self.active_task_duration = {p: TASK_DURATION for p in PLAYERS}
         self.last_room = {p: "Cafeteria" for p in PLAYERS}
         self.prev_visible = {p: set() for p in PLAYERS}
         self.round_sightings = {p: [] for p in PLAYERS}
@@ -703,10 +715,12 @@ class MiniAmongUsEngine:
         other.lights_out = self.lights_out
         other.sabotage_cooldown = self.sabotage_cooldown
         other.fixing_lights_progress = dict(self.fixing_lights_progress)
+        other.active_lights_fix_duration = dict(self.active_lights_fix_duration)
 
         other.is_doing_task = dict(self.is_doing_task)
         other.active_station = dict(self.active_station)
         other.task_progress = dict(self.task_progress)
+        other.active_task_duration = dict(self.active_task_duration)
         other.last_room = dict(self.last_room)
         other.prev_visible = {p: set(s) for p, s in self.prev_visible.items()}
         other.round_sightings = {
@@ -818,6 +832,22 @@ class MiniAmongUsEngine:
         if self.roles[player_id] == "IMPOSTOR":
             return IMPOSTOR_VISION
         return CREWMATE_LIGHTS_OUT_VISION if self.lights_out else CREWMATE_VISION
+
+    def _sample_task_duration(self, station_id: str) -> float:
+        """Sample a tick-aligned duration for a specific task station's mini-game."""
+        room = STATION_BY_ID[station_id]["room"]
+        lo, hi = TASK_DURATION_RANGES.get(room, (TASK_DURATION, TASK_DURATION))
+        return round(self.rng.uniform(lo, hi), 1)
+
+    def _sample_lights_fix_duration(self) -> float:
+        """Sample a tick-aligned duration for repairing Electrical lights."""
+        return round(self.rng.uniform(*LIGHTS_FIX_DURATION_RANGE), 1)
+
+    def _clear_task_state(self, player_id: str) -> None:
+        self.is_doing_task[player_id] = False
+        self.task_progress[player_id] = 0.0
+        self.active_station[player_id] = None
+        self.active_task_duration[player_id] = TASK_DURATION
 
     def _finish_game(self, winner: str, win_reason: str) -> None:
         self.winner = winner
@@ -964,9 +994,7 @@ class MiniAmongUsEngine:
                     tick_actions[p] = "REPORT"
                     for q in alive_start:
                         self.velocities[q] = (0.0, 0.0)
-                        self.is_doing_task[q] = False
-                        self.task_progress[q] = 0.0
-                        self.active_station[q] = None
+                        self._clear_task_state(q)
                     self.events_log.append(
                         {
                             "t": round(self.map_time, 1),
@@ -1015,9 +1043,7 @@ class MiniAmongUsEngine:
 
                 self.alive_set.discard(target)
                 self.velocities[target] = (0.0, 0.0)
-                self.is_doing_task[target] = False
-                self.task_progress[target] = 0.0
-                self.active_station[target] = None
+                self._clear_task_state(target)
 
                 self.bodies.append(
                     {
@@ -1029,9 +1055,7 @@ class MiniAmongUsEngine:
                     }
                 )
                 self.kill_cooldown = POST_KILL_COOLDOWN
-                self.is_doing_task[imp] = False
-                self.task_progress[imp] = 0.0
-                self.active_station[imp] = None
+                self._clear_task_state(imp)
                 tick_actions[imp] = "KILL"
                 if emergency_caller == target:
                     emergency_caller = None
@@ -1115,9 +1139,7 @@ class MiniAmongUsEngine:
                     dest_vent = VENT_BY_ID[orig_vent["target_id"]]
                     self.positions[p] = (dest_vent["x"], dest_vent["y"])
                     self.velocities[p] = (0.0, 0.0)
-                    self.is_doing_task[p] = False
-                    self.task_progress[p] = 0.0
-                    self.active_station[p] = None
+                    self._clear_task_state(p)
                     self.vent_cooldown = VENT_COOLDOWN
                     self.last_room[p] = dest_vent["room"]
                     tick_actions[p] = "VENT"
@@ -1210,10 +1232,9 @@ class MiniAmongUsEngine:
             # Moving cancels active task channeling and light-fixing
             if mx != 0.0 or my != 0.0:
                 self.fixing_lights_progress[p] = 0.0
+                self.active_lights_fix_duration[p] = BOT_FIX_LIGHTS_DURATION
                 if self.is_doing_task[p]:
-                    self.is_doing_task[p] = False
-                    self.task_progress[p] = 0.0
-                    self.active_station[p] = None
+                    self._clear_task_state(p)
             else:
                 # Stationary: check Lights Out breaker fix first (for bots / hold-to-fix)
                 lx, ly = LIGHTS_PANEL_POS
@@ -1224,10 +1245,12 @@ class MiniAmongUsEngine:
                 if near_lights and (not self.is_human[p]) and (
                     inp["interact"] or self.fixing_lights_progress[p] > 0.0
                 ):
+                    if self.fixing_lights_progress[p] == 0.0:
+                        self.active_lights_fix_duration[p] = self._sample_lights_fix_duration()
                     self.fixing_lights_progress[p] = round(
                         self.fixing_lights_progress[p] + dt, 4
                     )
-                    if self.fixing_lights_progress[p] >= BOT_FIX_LIGHTS_DURATION:
+                    if self.fixing_lights_progress[p] >= self.active_lights_fix_duration[p]:
                         self.fix_lights(p)
                         tick_actions[p] = "FIX_LIGHTS"
                     continue
@@ -1239,24 +1262,24 @@ class MiniAmongUsEngine:
                         self.is_doing_task[p] = True
                         self.active_station[p] = st["station_id"]
                         self.task_progress[p] = 0.0
+                        self.active_task_duration[p] = self._sample_task_duration(st["station_id"])
 
                 if self.is_doing_task[p] and self.active_station[p] is not None:
                     st = STATION_BY_ID[self.active_station[p]]
                     if (nx - st["x"]) ** 2 + (ny - st["y"]) ** 2 <= INTERACT_RANGE * INTERACT_RANGE:
+                        dur = max(0.1, self.active_task_duration[p])
                         if self.is_human[p]:
                             # Human players complete tasks via interactive mini-game modal
                             self.task_progress[p] = round(
-                                min(TASK_DURATION * 0.92, self.task_progress[p] + dt), 4
+                                min(dur * 0.92, self.task_progress[p] + dt), 4
                             )
                         else:
                             self.task_progress[p] = round(self.task_progress[p] + dt, 4)
                         if tick_actions[p] == "NONE":
                             tick_actions[p] = "DO_TASK"
-                        if (not self.is_human[p]) and self.task_progress[p] >= TASK_DURATION:
+                        if (not self.is_human[p]) and self.task_progress[p] >= dur:
                             sid = self.active_station[p]
-                            self.is_doing_task[p] = False
-                            self.task_progress[p] = 0.0
-                            self.active_station[p] = None
+                            self._clear_task_state(p)
                             if self.roles[p] == "CREWMATE" and sid in self.incomplete_tasks[p]:
                                 self.incomplete_tasks[p].remove(sid)
                                 self.tasks_completed_total += 1
@@ -1277,9 +1300,7 @@ class MiniAmongUsEngine:
                                     room=st["room"],
                                 )
                     else:
-                        self.is_doing_task[p] = False
-                        self.task_progress[p] = 0.0
-                        self.active_station[p] = None
+                        self._clear_task_state(p)
 
         if emergency_caller is not None and tick_actions.get(emergency_caller) == "NONE":
             tick_actions[emergency_caller] = "MEETING"
@@ -1300,9 +1321,7 @@ class MiniAmongUsEngine:
             self.meetings_called[emergency_caller] += 1
             for q in alive_now:
                 self.velocities[q] = (0.0, 0.0)
-                self.is_doing_task[q] = False
-                self.task_progress[q] = 0.0
-                self.active_station[q] = None
+                self._clear_task_state(q)
             self.events_log.append(
                 {
                     "t": round(self.map_time, 1),
@@ -1540,9 +1559,7 @@ class MiniAmongUsEngine:
         for p in self.alive_set:
             self.positions[p] = SPAWN_POINTS[p]
             self.velocities[p] = (0.0, 0.0)
-            self.is_doing_task[p] = False
-            self.task_progress[p] = 0.0
-            self.active_station[p] = None
+            self._clear_task_state(p)
             self.last_room[p] = "Cafeteria"
             self.prev_visible[p] = set()
             self.round_sightings[p] = []
@@ -1556,6 +1573,7 @@ class MiniAmongUsEngine:
         self.lights_out = False
         self.sabotage_cooldown = max(self.sabotage_cooldown, 10.0)
         self.fixing_lights_progress = {p: 0.0 for p in PLAYERS}
+        self.active_lights_fix_duration = {p: BOT_FIX_LIGHTS_DURATION for p in PLAYERS}
         self.phase = "MAP"
 
     def complete_task_station(self, player_id: str, station_id: str) -> bool:
@@ -1569,9 +1587,7 @@ class MiniAmongUsEngine:
         if (px - st["x"]) ** 2 + (py - st["y"]) ** 2 > (INTERACT_RANGE + 15.0) ** 2:
             return False
 
-        self.is_doing_task[player_id] = False
-        self.task_progress[player_id] = 0.0
-        self.active_station[player_id] = None
+        self._clear_task_state(player_id)
 
         if self.roles[player_id] == "CREWMATE" and station_id in self.incomplete_tasks[player_id]:
             self.incomplete_tasks[player_id].remove(station_id)
@@ -1600,9 +1616,7 @@ class MiniAmongUsEngine:
     def cancel_task(self, player_id: str) -> None:
         """Cancel active task channeling (e.g. player closed task popup)."""
         if player_id in self.is_doing_task:
-            self.is_doing_task[player_id] = False
-            self.task_progress[player_id] = 0.0
-            self.active_station[player_id] = None
+            self._clear_task_state(player_id)
 
     def fix_lights(self, player_id: str) -> bool:
         """Restore lights from the Electrical breaker panel after proximity check."""
@@ -1615,6 +1629,7 @@ class MiniAmongUsEngine:
 
         self.lights_out = False
         self.fixing_lights_progress = {p: 0.0 for p in PLAYERS}
+        self.active_lights_fix_duration = {p: BOT_FIX_LIGHTS_DURATION for p in PLAYERS}
         self.events_log.append(
             {
                 "t": round(self.map_time, 1),
@@ -1680,7 +1695,14 @@ class MiniAmongUsEngine:
                             "vy": round(ovy, 1),
                             "is_doing_task": self.is_doing_task[other],
                             "task_progress_ratio": (
-                                round(min(1.0, self.task_progress[other] / TASK_DURATION), 3)
+                                round(
+                                    min(
+                                        1.0,
+                                        self.task_progress[other]
+                                        / max(0.1, self.active_task_duration[other]),
+                                    ),
+                                    3,
+                                )
                                 if self.is_doing_task[other]
                                 else 0.0
                             ),
@@ -1768,9 +1790,20 @@ class MiniAmongUsEngine:
             "zone": get_zone(px, py),
             "vision_radius": vision_radius,
             "is_doing_task": self.is_doing_task[player_id],
-            "task_duration": TASK_DURATION,
+            "task_duration": (
+                self.active_task_duration[player_id]
+                if self.is_doing_task[player_id]
+                else TASK_DURATION
+            ),
             "task_progress_ratio": (
-                round(min(1.0, self.task_progress[player_id] / TASK_DURATION), 3)
+                round(
+                    min(
+                        1.0,
+                        self.task_progress[player_id]
+                        / max(0.1, self.active_task_duration[player_id]),
+                    ),
+                    3,
+                )
                 if self.is_doing_task[player_id]
                 else 0.0
             ),
