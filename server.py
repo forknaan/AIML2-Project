@@ -29,6 +29,7 @@ from engine import (
     choose_bot_step_input,
     choose_bot_vote,
 )
+import collector
 import export_features
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -38,6 +39,9 @@ ALLOWED_DOWNLOADS = {
     "games_log.jsonl",
     "keystroke_trajectories.csv",
     "meeting_features.csv",
+    "fast_forward_games_log.jsonl",
+    "fast_forward_meeting_features.csv",
+    "human_meeting_features_combined.csv",
 }
 SERVER_PORT: int = 5000
 
@@ -123,6 +127,7 @@ def reset_server_state(custom_data_dir: str | Path | None = None) -> None:
         lobby_slots[p] = {"claimed_by": None, "name": "", "force_bot": False}
         bot_memories[p] = {}
     _clear_inputs()
+    collector.clear_sessions()
     fill_bots = True
     engine = None
     game_logged = False
@@ -363,6 +368,87 @@ app = FastAPI(title="Mini-Among Us 2D", lifespan=lifespan)
 async def index() -> HTMLResponse:
     html = (TEMPLATES_DIR / "index.html").read_text(encoding="utf-8")
     return HTMLResponse(content=html)
+
+
+@app.get("/collector", response_class=HTMLResponse)
+async def collector_page() -> HTMLResponse:
+    html = (TEMPLATES_DIR / "collector.html").read_text(encoding="utf-8")
+    return HTMLResponse(content=html)
+
+
+@app.get("/api/collector/stats")
+async def api_collector_stats() -> JSONResponse:
+    return JSONResponse(collector.get_collector_stats(data_dir))
+
+
+@app.post("/api/collector/new")
+async def api_collector_new(request: Request) -> JSONResponse:
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    role_pref = str(data.get("role_pref", "auto"))
+    scenario_bias = str(data.get("scenario_bias", "balanced"))
+    tag = str(data.get("tag", ""))
+    seed = data.get("seed")
+    try:
+        payload = collector.create_session(
+            role_pref=role_pref,
+            scenario_bias=scenario_bias,
+            tag=tag,
+            seed=int(seed) if seed is not None else None,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return JSONResponse(payload)
+
+
+@app.post("/api/collector/chat")
+async def api_collector_chat(request: Request) -> JSONResponse:
+    data = await request.json()
+    session_id = str(data.get("session_id", ""))
+    chat_type = str(data.get("type", ""))
+    args = data.get("args") or {}
+    rt_ms = data.get("rt_ms", 0)
+    try:
+        res = collector.submit_collector_chat(
+            session_id=session_id,
+            chat_type=chat_type,
+            args=args,
+            rt_ms=rt_ms,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(res)
+
+
+@app.post("/api/collector/vote")
+async def api_collector_vote(request: Request) -> JSONResponse:
+    data = await request.json()
+    session_id = str(data.get("session_id", ""))
+    target = str(data.get("target", ""))
+    rt_ms = data.get("rt_ms", 0)
+    try:
+        res = collector.submit_collector_vote(
+            session_id=session_id,
+            target=target,
+            rt_ms=rt_ms,
+            data_dir=data_dir,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(res)
+
+
+@app.post("/api/collector/export")
+async def api_collector_export() -> JSONResponse:
+    return JSONResponse(collector.export_collector_csvs(data_dir))
 
 
 @app.get("/api/lobby")
@@ -633,7 +719,9 @@ if __name__ == "__main__":
     print("=" * 64)
     print("  Mini-Among Us 2D Real-Time Server (10 Hz + WebSockets)")
     print(f"  Local URL : http://127.0.0.1:{SERVER_PORT}")
+    print(f"  Collector : http://127.0.0.1:{SERVER_PORT}/collector")
     print(f"  LAN URL   : http://{lan_ip}:{SERVER_PORT}")
+    print(f"  LAN Coll. : http://{lan_ip}:{SERVER_PORT}/collector")
     print(f"  Log file  : {get_games_log_path()}")
     print("=" * 64)
     uvicorn.run(app, host="0.0.0.0", port=SERVER_PORT, log_level="info")

@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mini-Among Us 2D — Fast-Forward Meeting Collector</title>
+  <style>
+    :root {
+      --bg: #05080f;
+      --panel: #101827;
+      --panel-2: #172236;
+      --border: #283750;
+      --text: #e6edf7;
+      --muted: #93a4bf;
+      --cyan: #22d3ee;
+      --red: #f87171;
+      --amber: #facc15;
+      --purple: #a855f7;
+      --green: #34d399;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #0e182c 0%, var(--bg) 65%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+
+    .container { max-width: 1320px; margin: 0 auto; padding: 14px; }
+    .hidden { display: none !important; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+    }
+
+    h2, h3, h4 { margin: 0 0 8px 0; font-weight: 700; }
+    .muted { color: var(--muted); font-size: 0.86rem; }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      padding: 9px 13px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 0.12s ease, border-color 0.12s ease, transform 0.06s ease;
+    }
+    .btn:hover:not(:disabled) { background: #22304a; border-color: #4b6591; }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: #0e7490; border-color: #22d3ee; color: #ecfeff; }
+    .btn-primary:hover:not(:disabled) { background: #0891b2; }
+    .btn-danger { background: #7f1d1d; border-color: #f87171; color: #fef2f2; }
+    .btn-warning { background: #78350f; border-color: #facc15; color: #fefce8; }
+    .btn-purple { background: #581c87; border-color: #a855f7; color: #faf5ff; }
+    .btn-success { background: #065f46; border-color: #34d399; color: #ecfdf5; }
+    .btn-sm { padding: 6px 10px; font-size: 0.82rem; }
+    .btn.active-tab { background: #0e7490; border-color: #22d3ee; color: #ecfeff; }
+
+    .input, select {
+      background: #0b121f;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      outline: none;
+    }
+    .input:focus, select:focus { border-color: var(--cyan); }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      border: 1px solid #334155;
+      background: #0c1424;
+    }
+    .badge-crew { background: rgba(34, 211, 238, 0.14); color: var(--cyan); border-color: rgba(34, 211, 238, 0.45); }
+    .badge-imp { background: rgba(248, 113, 113, 0.16); color: var(--red); border-color: rgba(248, 113, 113, 0.5); }
+    .badge-amber { background: rgba(250, 204, 21, 0.14); color: var(--amber); border-color: rgba(250, 204, 21, 0.45); }
+    .badge-green { background: rgba(52, 211, 153, 0.14); color: var(--green); border-color: rgba(52, 211, 153, 0.45); }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+
+    .main-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.95fr;
+      gap: 12px;
+      align-items: start;
+    }
+    @media (max-width: 980px) { .main-grid { grid-template-columns: 1fr; } }
+
+    .map-wrap {
+      background: #060a14;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    #briefing-canvas { width: 100%; height: auto; display: block; }
+
+    .evidence-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    @media (max-width: 640px) { .evidence-grid { grid-template-columns: 1fr; } }
+
+    .ev-box {
+      background: #0b1322;
+      border: 1px solid #22304a;
+      border-radius: 9px;
+      padding: 9px 11px;
+      font-size: 0.84rem;
+    }
+    .ev-box.alert-red { border-color: rgba(248, 113, 113, 0.65); background: rgba(127, 29, 29, 0.22); }
+    .ev-box.alert-amber { border-color: rgba(250, 204, 21, 0.6); background: rgba(120, 53, 15, 0.2); }
+    .ev-title { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 5px; font-weight: 700; }
+    .ev-list { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; }
+
+    .chat-feed {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-height: 110px;
+      max-height: 230px;
+      overflow-y: auto;
+      padding: 10px;
+      background: #090e18;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 10px;
+    }
+    .chat-msg {
+      padding: 7px 10px;
+      background: var(--panel-2);
+      border-radius: 8px;
+      border-left: 3px solid var(--cyan);
+      font-size: 0.88rem;
+    }
+    .chat-msg.me { border-left-color: var(--amber); background: #1e293b; }
+
+    .decision-box {
+      background: #0d1626;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .tab-row, .arg-row { display: flex; flex-wrap: wrap; gap: 7px; margin: 8px 0; align-items: center; }
+
+    .vote-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .reveal-box {
+      border-radius: 10px;
+      padding: 14px;
+      border: 1px solid var(--cyan);
+      background: rgba(14, 116, 144, 0.16);
+    }
+    .reveal-box.wrong { border-color: var(--red); background: rgba(127, 29, 29, 0.24); }
+    .error-toast {
+      margin-top: 8px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: rgba(248, 113, 113, 0.16);
+      border: 1px solid rgba(248, 113, 113, 0.5);
+      color: #fecaca;
+      font-size: 0.86rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- HEADER & SESSION CONTROLS -->
+    <div class="card" style="margin-bottom: 12px;">
+      <div class="topbar">
+        <div>
+          <h2>Fast-Forward Meeting Collector</h2>
+          <div class="muted">Headless <code>engine.py</code> Map Simulation &rarr; Instant Partial-Observability Meeting Decisions</div>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+          <span class="badge" id="stat-total">Collected: 0</span>
+          <span class="badge badge-crew" id="stat-split">Crew 0 / Imp 0</span>
+          <span class="badge badge-green" id="stat-acc">Crew Vote Acc: —</span>
+          <a class="btn btn-sm" href="/">Back to Multiplayer Lobby</a>
+        </div>
+      </div>
+
+      <div class="controls-row">
+        <label class="muted">Name Tag:
+          <input id="tag-input" class="input" type="text" maxlength="25" placeholder="e.g. furqan" style="width:130px; margin-left:4px;" />
+        </label>
+        <label class="muted">Role:
+          <select id="role-select" style="margin-left:4px;">
+            <option value="auto" selected>Auto (35% Imp / 65% Crew)</option>
+            <option value="crewmate">Always Crewmate</option>
+            <option value="impostor">Always Impostor</option>
+          </select>
+        </label>
+        <label class="muted">Scenarios:
+          <select id="bias-select" style="margin-left:4px;">
+            <option value="balanced" selected>Balanced (More Vents/Cues)</option>
+            <option value="standard">Standard Bot Sim</option>
+          </select>
+        </label>
+        <button id="new-scenario-btn" class="btn btn-primary" type="button">Load Scenario</button>
+        <button id="export-btn" class="btn btn-sm" type="button">Export Collector CSVs</button>
+        <a id="dl-ff-csv" class="btn btn-sm hidden" href="/api/download/fast_forward_meeting_features.csv">fast_forward_meeting_features.csv</a>
+        <a id="dl-comb-csv" class="btn btn-sm hidden" href="/api/download/human_meeting_features_combined.csv">human_meeting_features_combined.csv</a>
+      </div>
+      <div id="collector-error" class="error-toast hidden"></div>
+    </div>
+
+    <!-- EMPTY WELCOME CARD BEFORE FIRST SCENARIO -->
+    <div id="welcome-card" class="card" style="text-align:center; padding: 34px 16px;">
+      <h3>Ready to Collect Human Meeting Decisions (~8–10s per scenario)</h3>
+      <p class="muted" style="max-width:650px; margin: 8px auto 16px auto;">
+        Click <strong>Load Scenario</strong> above. Each scenario runs a genuine <code>engine.py</code> bot round up to the first meeting,
+        shows only what <strong>your player</strong> saw (minimap trail, task-bar discrepancies, vent/crime sightings, and body proximity),
+        and logs your Quick Chat statement, vote, and exact reaction times to <code>data/fast_forward_games_log.jsonl</code>.
+      </p>
+      <button id="welcome-start-btn" class="btn btn-primary" type="button">Start Collecting Now</button>
+    </div>
+
+    <!-- ACTIVE COLLECTOR WORKSPACE -->
+    <div id="workspace-grid" class="main-grid hidden">
+      <!-- LEFT: PARTIAL-OBSERVABILITY BRIEFING -->
+      <div class="card">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+            <strong id="my-seat" style="font-size:1.1rem;">P0</strong>
+            <span id="my-role-badge" class="badge badge-crew">CREWMATE</span>
+            <span id="round-meta-badge" class="badge">Round 1 &bull; 0:00</span>
+          </div>
+          <span id="lights-badge" class="badge badge-amber hidden">Lights Were Out</span>
+        </div>
+
+        <div class="map-wrap">
+          <canvas id="briefing-canvas" width="1200" height="800"></canvas>
+        </div>
+
+        <div class="evidence-grid">
+          <div id="ev-e1" class="ev-box">
+            <div class="ev-title">E1 &bull; Meeting &amp; Body Proximity</div>
+            <div id="ev-e1-body"></div>
+          </div>
+          <div id="ev-e2" class="ev-box">
+            <div class="ev-title">E2 &bull; Task-Bar Observations</div>
+            <div id="ev-e2-body"></div>
+          </div>
+          <div id="ev-e3" class="ev-box">
+            <div class="ev-title">E3 &bull; Crime &amp; Vent Sightings</div>
+            <div id="ev-e3-body"></div>
+          </div>
+          <div id="ev-e4" class="ev-box">
+            <div class="ev-title" id="ev-e4-title">E4 &bull; Sightings &amp; Path History</div>
+            <div id="ev-e4-body"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT: MEETING CHAT + VOTE + REVEAL -->
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <h3 style="margin:0;">Quick Chat Feed</h3>
+          <span id="alive-pill" class="badge">Alive: —</span>
+        </div>
+        <div id="chat-feed" class="chat-feed"></div>
+
+        <!-- STEP 1: HUMAN STATEMENT -->
+        <div id="chat-step" class="decision-box hidden">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong style="color:var(--cyan);">Step 1: Choose Your Statement</strong>
+            <span class="muted" id="chat-rt-live">RT: 0.0s</span>
+          </div>
+          <div class="tab-row" id="chat-type-tabs">
+            <button type="button" class="btn btn-sm active-tab" data-ctype="CLAIM_LOC">Claim Location</button>
+            <button type="button" class="btn btn-sm" data-ctype="VOUCH">Vouch Player</button>
+            <button type="button" class="btn btn-sm" data-ctype="ACCUSE">Accuse Player</button>
+            <button type="button" class="btn btn-sm" data-ctype="PASS">Pass</button>
+          </div>
+          <div class="arg-row" id="chat-args-row"></div>
+          <button id="submit-chat-btn" class="btn btn-primary" type="button" style="width:100%;">Submit Statement</button>
+        </div>
+
+        <!-- STEP 2: HUMAN VOTE -->
+        <div id="vote-step" class="decision-box hidden">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong style="color:var(--amber);">Step 2: Cast Your Vote</strong>
+            <span class="muted" id="vote-rt-live">RT: 0.0s</span>
+          </div>
+          <div id="vote-grid" class="vote-grid"></div>
+        </div>
+
+        <!-- STEP 3: GROUND TRUTH REVEAL & NEXT -->
+        <div id="reveal-step" class="reveal-box hidden">
+          <h3 id="reveal-title" style="margin-bottom:6px;">Result</h3>
+          <div id="reveal-details" style="font-size:0.9rem; line-height:1.45; margin-bottom:12px;"></div>
+          <button id="next-scenario-btn" class="btn btn-success" type="button" style="width:100%;">Next Scenario &rarr; [Enter]</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const ROOM_LIST = ["Cafeteria", "Medbay", "Admin", "Storage", "Reactor", "Electrical"];
+    const ACCUSE_REASONS = ["SAW_KILL", "SAW_VENT", "BAD_ALIBI", "SUSPICIOUS"];
+    const PLAYER_COLORS = {
+      P0: "#ef4444",
+      P1: "#38bdf8",
+      P2: "#34d399",
+      P3: "#facc15",
+      P4: "#c084fc",
+    };
+
+    const tagInput = document.getElementById("tag-input");
+    const roleSelect = document.getElementById("role-select");
+    const biasSelect = document.getElementById("bias-select");
+    const errEl = document.getElementById("collector-error");
+
+    let currentSession = null;
+    let selectedChatType = "CLAIM_LOC";
+    let chatShownAt = 0;
+    let voteShownAt = 0;
+    let rtTimerHandle = null;
+
+    tagInput.value = localStorage.getItem("collector_tag") || "";
+    tagInput.addEventListener("input", () => {
+      localStorage.setItem("collector_tag", tagInput.value.trim());
+    });
+
+    function showError(msg) {
+      if (!msg) {
+        errEl.classList.add("hidden");
+        errEl.textContent = "";
+      } else {
+        errEl.className = "error-toast";
+        errEl.textContent = msg;
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[ch]);
+    }
+
+    async function apiJson(url, method = "GET", body = null) {
+      const opts = { method, headers: {} };
+      if (body !== null) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(url, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `Request failed (${res.status})`);
+      }
+      return data;
+    }
+
+    function updateStatsUI(stats) {
+      if (!stats) return;
+      document.getElementById("stat-total").textContent =
+        `Collected: ${stats.fast_forward_games} (+${stats.full_game_human_meetings} full)`;
+      document.getElementById("stat-split").textContent =
+        `Crew ${stats.fast_forward_crew_meetings} / Imp ${stats.fast_forward_imp_meetings}`;
+      const accTxt = stats.fast_forward_crew_meetings > 0
+        ? `${stats.fast_forward_crew_vote_accuracy_pct}%`
+        : "—";
+      document.getElementById("stat-acc").textContent = `Crew Vote Acc: ${accTxt}`;
+      if (stats.csv_ready) {
+        document.getElementById("dl-ff-csv").classList.toggle("hidden", !stats.csv_ready.fast_forward);
+        document.getElementById("dl-comb-csv").classList.toggle("hidden", !stats.csv_ready.combined_human);
+      }
+    }
+
+    async function refreshStats() {
+      try {
+        const stats = await apiJson("/api/collector/stats");
+        updateStatsUI(stats);
+      } catch (e) {
+        console.warn(e);
+      }
+    }
+
+    function drawMinimap(obs, briefing) {
+      const canvas = document.getElementById("briefing-canvas");
+      const ctx = canvas.getContext("2d");
+      const geom = obs.map_geometry;
+
+      ctx.fillStyle = "#060a14";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Corridors and rooms
+      ctx.fillStyle = "#162238";
+      ctx.strokeStyle = "#334155";
+      ctx.lineWidth = 4;
+      for (const rect of Object.values(geom.corridors || {})) {
+        const [x1, y1, x2, y2] = rect;
+        ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      }
+      for (const [roomName, rect] of Object.entries(geom.rooms || {})) {
+        const [x1, y1, x2, y2] = rect;
+        const isBodyRoom = briefing.body_info && briefing.body_info.body_zone === roomName;
+        ctx.fillStyle = isBodyRoom ? "rgba(185, 28, 28, 0.25)" : "#111b2e";
+        ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.strokeStyle = isBodyRoom ? "#f87171" : "#3b5178";
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.fillStyle = "rgba(148, 163, 184, 0.65)";
+        ctx.font = "bold 20px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(roomName.toUpperCase(), (x1 + x2) * 0.5, y1 + 26);
+      }
+
+      // Emergency button & Lights panel
+      if (geom.emergency_button) {
+        const [bx, by] = geom.emergency_button;
+        ctx.fillStyle = "#ef4444";
+        ctx.beginPath();
+        ctx.arc(bx, by, 14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#e2e8f0";
+        ctx.font = "12px system-ui, sans-serif";
+        ctx.fillText("BTN", bx, by + 28);
+      }
+      if (geom.lights_panel) {
+        const [lx, ly] = geom.lights_panel;
+        ctx.fillStyle = "#facc15";
+        ctx.fillRect(lx - 8, ly - 8, 16, 16);
+      }
+
+      // Vents (Impostor only)
+      for (const v of (geom.vents || [])) {
+        ctx.fillStyle = "#334155";
+        ctx.strokeStyle = "#94a3b8";
+        ctx.lineWidth = 2;
+        ctx.fillRect(v.x - 14, v.y - 10, 28, 20);
+        ctx.strokeRect(v.x - 14, v.y - 10, 28, 20);
+      }
+
+      // Task stations (highlight own incomplete assigned tasks)
+      const myIncomplete = new Set(obs.incomplete_tasks || []);
+      const myAssigned = new Set((obs.assigned_tasks || []).map((t) => t.station_id));
+      for (const st of (geom.task_stations || [])) {
+        const isInc = myIncomplete.has(st.station_id);
+        const isDone = myAssigned.has(st.station_id) && !isInc;
+        ctx.fillStyle = isInc ? "#facc15" : (isDone ? "#34d399" : "#475569");
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, isInc ? 9 : 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Player's own movement trail
+      const trail = briefing.my_trail || [];
+      if (trail.length > 0) {
+        ctx.strokeStyle = PLAYER_COLORS[obs.my_player] || "#22d3ee";
+        ctx.lineWidth = 5;
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        trail.forEach((pt, idx) => {
+          if (idx === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        ctx.stroke();
+
+        const first = trail[0];
+        ctx.fillStyle = "#94a3b8";
+        ctx.beginPath();
+        ctx.arc(first.x, first.y, 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        const last = trail[trail.length - 1];
+        ctx.fillStyle = PLAYER_COLORS[obs.my_player] || "#22d3ee";
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(last.x, last.y, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 15px system-ui, sans-serif";
+        ctx.fillText(`${obs.my_player} (YOU)`, last.x, last.y - 19);
+      }
+
+      // Witnessed last-seen positions of other players
+      for (const [pid, info] of Object.entries(briefing.last_seen_players || {})) {
+        ctx.fillStyle = PLAYER_COLORS[pid] || "#cbd5e1";
+        ctx.strokeStyle = "#0f172a";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(info.x, info.y, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#e2e8f0";
+        ctx.font = "bold 14px system-ui, sans-serif";
+        ctx.fillText(`${pid} @${info.t}s`, info.x, info.y - 16);
+      }
+
+      // Exact body marker ONLY if player found/saw the body
+      if (briefing.body_info && briefing.body_info.body_pos) {
+        const bp = briefing.body_info.body_pos;
+        ctx.strokeStyle = "#f87171";
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(bp.x - 14, bp.y - 14);
+        ctx.lineTo(bp.x + 14, bp.y + 14);
+        ctx.moveTo(bp.x + 14, bp.y - 14);
+        ctx.lineTo(bp.x - 14, bp.y + 14);
+        ctx.stroke();
+        ctx.fillStyle = "#fecaca";
+        ctx.font = "bold 14px system-ui, sans-serif";
+        ctx.fillText(`BODY (${briefing.body_info.victim})`, bp.x, bp.y + 28);
+      }
+    }
+
+    function renderBriefing(data) {
+      const { human_pid, obs, briefing } = data;
+      document.getElementById("my-seat").textContent = `${human_pid} (You)`;
+      const roleBadge = document.getElementById("my-role-badge");
+      roleBadge.textContent = obs.my_role;
+      roleBadge.className = `badge ${obs.my_role === "IMPOSTOR" ? "badge-imp" : "badge-crew"}`;
+
+      document.getElementById("round-meta-badge").textContent =
+        `Round ${briefing.round} • ${briefing.round_duration_sec.toFixed(1)}s • Tasks ${obs.tasks_completed_total}/${obs.tasks_win_threshold}`;
+      document.getElementById("lights-badge").classList.toggle("hidden", !briefing.lights_out_during_meeting);
+      document.getElementById("alive-pill").textContent = `Alive: ${obs.alive_players.join(", ")}`;
+
+      drawMinimap(obs, briefing);
+
+      // E1
+      const bi = briefing.body_info;
+      document.getElementById("ev-e1-body").innerHTML = bi.trigger === "BODY_REPORT"
+        ? `<strong>${escapeHtml(bi.caller)}</strong> reported <strong>${escapeHtml(bi.victim)}</strong> in <strong>${escapeHtml(bi.body_zone || "Corridor")}</strong>`
+        : `<strong>${escapeHtml(bi.caller)}</strong> called Emergency Meeting`;
+
+      // E2 Task-bar observations
+      const e2Box = document.getElementById("ev-e2");
+      const taskObs = briefing.task_bar_observations || [];
+      const hasMismatch = taskObs.some((t) => t.mismatch);
+      e2Box.className = `ev-box ${hasMismatch ? "alert-amber" : ""}`;
+      if (taskObs.length === 0) {
+        document.getElementById("ev-e2-body").innerHTML = `<span class="muted">Saw nobody doing tasks.</span>`;
+      } else {
+        document.getElementById("ev-e2-body").innerHTML = `<ul class="ev-list">${
+          taskObs.map((t) => `<li><strong>${escapeHtml(t.player)}</strong> (${escapeHtml(t.zone)}, ${t.t_start}–${t.t_end}s): ${escapeHtml(t.status)}</li>`).join("")
+        }</ul>`;
+      }
+
+      // E3 Crimes / Vents
+      const e3Box = document.getElementById("ev-e3");
+      const crimes = briefing.crime_sightings || [];
+      e3Box.className = `ev-box ${crimes.length > 0 ? "alert-red" : ""}`;
+      if (crimes.length === 0) {
+        document.getElementById("ev-e3-body").innerHTML = `<span class="muted">No direct kill or vent sightings.</span>`;
+      } else {
+        document.getElementById("ev-e3-body").innerHTML = `<ul class="ev-list">${
+          crimes.map((c) => `<li><strong>${escapeHtml(c.text)}</strong></li>`).join("")
+        }</ul>`;
+      }
+
+      // E4 Sightings & Impostor debrief
+      const e4Title = document.getElementById("ev-e4-title");
+      const e4Body = document.getElementById("ev-e4-body");
+      if (briefing.impostor_brief) {
+        e4Title.textContent = "E4 • Your Impostor Actions & Trail";
+        const acts = briefing.impostor_brief.actions_this_round || [];
+        const actTxt = acts.length
+          ? acts.map((a) => `${a.type} @${a.t}s`).join(", ")
+          : "No kills/vents/sabotages used yet";
+        e4Body.innerHTML = `<div><strong>Visited:</strong> ${escapeHtml((briefing.rooms_visited || []).join(" → ") || "Cafeteria")}</div>
+          <div style="margin-top:4px; color:#fca5a5;"><strong>Actions:</strong> ${escapeHtml(actTxt)}</div>`;
+      } else {
+        e4Title.textContent = "E4 • Your Sightings & Rooms";
+        const seen = Object.entries(briefing.last_seen_players || {}).map(
+          ([p, info]) => `${p} in ${info.zone} (${info.age_sec}s ago)`
+        );
+        e4Body.innerHTML = `<div><strong>Rooms:</strong> ${escapeHtml((briefing.rooms_visited || []).join(" → ") || "Cafeteria")}</div>
+          <div style="margin-top:4px;"><strong>Last seen:</strong> ${escapeHtml(seen.join("; ") || "No players spotted")}</div>`;
+      }
+    }
+
+    function renderChatFeed(obs) {
+      const feed = document.getElementById("chat-feed");
+      const m = obs.meeting;
+      if (!m || !m.quick_chat || m.quick_chat.length === 0) {
+        feed.innerHTML = `<div class="muted">No statements submitted yet — you speak first!</div>`;
+        return;
+      }
+      feed.innerHTML = m.quick_chat.map((c) => {
+        const isMe = c.player === obs.my_player;
+        return `<div class="chat-msg ${isMe ? "me" : ""}"><strong>${escapeHtml(c.player)}</strong>: ${escapeHtml(c.text)}</div>`;
+      }).join("");
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    function chooseDefaultChatType(obs, briefing) {
+      if ((briefing.crime_sightings || []).length > 0) return "ACCUSE";
+      const mismatch = (briefing.task_bar_observations || []).find((t) => t.mismatch);
+      if (mismatch) return "ACCUSE";
+      if (Object.keys(briefing.last_seen_players || {}).length > 0 && obs.my_role === "CREWMATE") {
+        return "VOUCH";
+      }
+      return "CLAIM_LOC";
+    }
+
+    function renderChatArgs(obs, briefing) {
+      const row = document.getElementById("chat-args-row");
+      const m = obs.meeting;
+      const aliveOthers = (m.alive_at_meeting || []).filter((p) => p !== obs.my_player);
+      const windows = m.time_windows || ["0:00-0:15"];
+
+      if (selectedChatType === "CLAIM_LOC") {
+        const defaultRoom = (briefing.rooms_visited || []).slice(-1)[0] || "Cafeteria";
+        const roomOpts = ROOM_LIST.map((r) => `<option value="${r}" ${r === defaultRoom ? "selected" : ""}>${r}</option>`).join("");
+        const winOpts = windows.map((w, i) => `<option value="${w}" ${i === windows.length - 1 ? "selected" : ""}>${w}</option>`).join("");
+        row.innerHTML = `<span class="muted">Room:</span><select id="arg-room">${roomOpts}</select>
+          <span class="muted">Time:</span><select id="arg-twin">${winOpts}</select>`;
+      } else if (selectedChatType === "VOUCH") {
+        const seenPlayers = Object.keys(briefing.last_seen_players || {}).filter((p) => p !== obs.my_player);
+        const defTarget = seenPlayers[0] || aliveOthers[0] || "P0";
+        const defRoom = (briefing.last_seen_players[defTarget] && ROOM_LIST.includes(briefing.last_seen_players[defTarget].zone))
+          ? briefing.last_seen_players[defTarget].zone
+          : "Cafeteria";
+        const pOpts = aliveOthers.map((p) => `<option value="${p}" ${p === defTarget ? "selected" : ""}>${p}</option>`).join("");
+        const rOpts = ROOM_LIST.map((r) => `<option value="${r}" ${r === defRoom ? "selected" : ""}>${r}</option>`).join("");
+        row.innerHTML = `<span class="muted">Vouch for:</span><select id="arg-target">${pOpts}</select>
+          <span class="muted">seen in:</span><select id="arg-room">${rOpts}</select>`;
+      } else if (selectedChatType === "ACCUSE") {
+        const crime = (briefing.crime_sightings || [])[0];
+        const mismatch = (briefing.task_bar_observations || []).find((t) => t.mismatch);
+        const defTarget = (crime && aliveOthers.includes(crime.subject)) ? crime.subject : ((mismatch && aliveOthers.includes(mismatch.player)) ? mismatch.player : aliveOthers[0]);
+        const defReason = crime ? crime.kind : (mismatch ? "SUSPICIOUS" : "BAD_ALIBI");
+        const pOpts = aliveOthers.map((p) => `<option value="${p}" ${p === defTarget ? "selected" : ""}>${p}</option>`).join("");
+        const reasonOpts = ACCUSE_REASONS.map((r) => `<option value="${r}" ${r === defReason ? "selected" : ""}>${r}</option>`).join("");
+        row.innerHTML = `<span class="muted">Accuse:</span><select id="arg-target">${pOpts}</select>
+          <span class="muted">Reason:</span><select id="arg-reason">${reasonOpts}</select>`;
+      } else {
+        row.innerHTML = `<span class="muted">Skip making a statement this turn.</span>`;
+      }
+    }
+
+    function setChatTab(ctype) {
+      selectedChatType = ctype;
+      document.querySelectorAll("#chat-type-tabs button").forEach((btn) => {
+        btn.classList.toggle("active-tab", btn.dataset.ctype === ctype);
+      });
+      if (currentSession) renderChatArgs(currentSession.obs, currentSession.briefing);
+    }
+
+    document.querySelectorAll("#chat-type-tabs button").forEach((btn) => {
+      btn.addEventListener("click", () => setChatTab(btn.dataset.ctype));
+    });
+
+    function startRtTicker() {
+      if (rtTimerHandle) clearInterval(rtTimerHandle);
+      rtTimerHandle = setInterval(() => {
+        const now = performance.now();
+        if (!document.getElementById("chat-step").classList.contains("hidden")) {
+          document.getElementById("chat-rt-live").textContent = `RT: ${((now - chatShownAt) / 1000).toFixed(1)}s`;
+        }
+        if (!document.getElementById("vote-step").classList.contains("hidden")) {
+          document.getElementById("vote-rt-live").textContent = `RT: ${((now - voteShownAt) / 1000).toFixed(1)}s`;
+        }
+      }, 100);
+    }
+
+    function renderVoteButtons(obs) {
+      const grid = document.getElementById("vote-grid");
+      const alive = (obs.meeting && obs.meeting.alive_at_meeting) || [];
+      const btns = alive.map((p) => {
+        const label = p === obs.my_player ? `${p} (You)` : p;
+        return `<button type="button" class="btn btn-warning" data-vote="${p}">${escapeHtml(label)}</button>`;
+      });
+      btns.push(`<button type="button" class="btn" data-vote="SKIP">SKIP VOTE</button>`);
+      grid.innerHTML = btns.join("");
+      grid.querySelectorAll("button").forEach((btn) => {
+        btn.addEventListener("click", () => submitVote(btn.dataset.vote));
+      });
+    }
+
+    async function loadNewScenario() {
+      showError("");
+      const btn = document.getElementById("new-scenario-btn");
+      btn.disabled = true;
+      try {
+        const data = await apiJson("/api/collector/new", "POST", {
+          role_pref: roleSelect.value,
+          scenario_bias: biasSelect.value,
+          tag: tagInput.value.trim(),
+        });
+        currentSession = data;
+        document.getElementById("welcome-card").classList.add("hidden");
+        document.getElementById("workspace-grid").classList.remove("hidden");
+        document.getElementById("reveal-step").classList.add("hidden");
+        document.getElementById("vote-step").classList.add("hidden");
+        document.getElementById("chat-step").classList.remove("hidden");
+
+        renderBriefing(data);
+        renderChatFeed(data.obs);
+        setChatTab(chooseDefaultChatType(data.obs, data.briefing));
+        chatShownAt = performance.now();
+        startRtTicker();
+      } catch (e) {
+        showError(e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function submitChat() {
+      if (!currentSession) return;
+      showError("");
+      const btn = document.getElementById("submit-chat-btn");
+      btn.disabled = true;
+      const rtMs = Math.max(0, Math.round(performance.now() - chatShownAt));
+      const args = {};
+      if (selectedChatType === "CLAIM_LOC") {
+        args.room = document.getElementById("arg-room").value;
+        args.time_window = document.getElementById("arg-twin").value;
+      } else if (selectedChatType === "VOUCH") {
+        args.target = document.getElementById("arg-target").value;
+        args.room = document.getElementById("arg-room").value;
+      } else if (selectedChatType === "ACCUSE") {
+        args.target = document.getElementById("arg-target").value;
+        args.reason = document.getElementById("arg-reason").value;
+      }
+
+      try {
+        const res = await apiJson("/api/collector/chat", "POST", {
+          session_id: currentSession.session_id,
+          type: selectedChatType,
+          args,
+          rt_ms: rtMs,
+        });
+        currentSession.obs = res.obs;
+        renderChatFeed(res.obs);
+        document.getElementById("chat-step").classList.add("hidden");
+        document.getElementById("vote-step").classList.remove("hidden");
+        renderVoteButtons(res.obs);
+        voteShownAt = performance.now();
+      } catch (e) {
+        showError(e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function submitVote(target) {
+      if (!currentSession) return;
+      showError("");
+      const voteBtns = document.querySelectorAll("#vote-grid button");
+      voteBtns.forEach((b) => { b.disabled = true; });
+      const rtMs = Math.max(0, Math.round(performance.now() - voteShownAt));
+
+      try {
+        const res = await apiJson("/api/collector/vote", "POST", {
+          session_id: currentSession.session_id,
+          target,
+          rt_ms: rtMs,
+        });
+        document.getElementById("vote-step").classList.add("hidden");
+        const rev = document.getElementById("reveal-step");
+        rev.classList.remove("hidden");
+
+        const isImp = res.my_role === "IMPOSTOR";
+        const goodOutcome = isImp
+          ? res.ejected !== res.human_pid
+          : res.voted_for_impostor;
+        rev.className = `reveal-box ${goodOutcome ? "" : "wrong"}`;
+
+        const titleEl = document.getElementById("reveal-title");
+        if (isImp) {
+          titleEl.textContent = res.ejected === res.human_pid ? "You Were Ejected!" : "Survived the Vote!";
+        } else {
+          titleEl.textContent = res.voted_for_impostor ? "Correct Vote — Found the Impostor!" : "Missed the Impostor";
+        }
+
+        const countsStr = Object.entries(res.vote_counts || {})
+          .map(([k, v]) => `${k}: ${v}`)
+          .join(" • ");
+        const ejectStr = res.ejected ? `${res.ejected} (${res.ejected_role})` : "No one ejected (Skip/Tie)";
+        document.getElementById("reveal-details").innerHTML = `
+          <div><strong>Real Impostor:</strong> ${escapeHtml(res.actual_impostor)}</div>
+          <div><strong>Your Vote:</strong> ${escapeHtml(res.voted_target)}</div>
+          <div><strong>Ejected:</strong> ${escapeHtml(ejectStr)}</div>
+          <div><strong>Votes:</strong> ${escapeHtml(countsStr)}</div>
+        `;
+        updateStatsUI(res.stats);
+        currentSession = null;
+      } catch (e) {
+        showError(e.message);
+        voteBtns.forEach((b) => { b.disabled = false; });
+      }
+    }
+
+    async function exportCollectorCSVs() {
+      showError("");
+      try {
+        const res = await apiJson("/api/collector/export", "POST", {});
+        await refreshStats();
+        errEl.className = "reveal-box";
+        errEl.style.marginTop = "8px";
+        errEl.innerHTML = `Exported <strong>${res.fast_forward_meeting_rows}</strong> fast-forward rows &amp; <strong>${res.combined_human_meeting_rows}</strong> combined human rows.`;
+      } catch (e) {
+        errEl.className = "error-toast";
+        showError(e.message);
+      }
+    }
+
+    document.getElementById("new-scenario-btn").addEventListener("click", loadNewScenario);
+    document.getElementById("welcome-start-btn").addEventListener("click", loadNewScenario);
+    document.getElementById("submit-chat-btn").addEventListener("click", submitChat);
+    document.getElementById("next-scenario-btn").addEventListener("click", loadNewScenario);
+    document.getElementById("export-btn").addEventListener("click", exportCollectorCSVs);
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !document.getElementById("reveal-step").classList.contains("hidden")) {
+        e.preventDefault();
+        loadNewScenario();
+      }
+    });
+
+    refreshStats();
+  </script>
+</body>
+</html>
