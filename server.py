@@ -17,7 +17,14 @@ import socket
 import time
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 import uvicorn
 
@@ -43,7 +50,7 @@ ALLOWED_DOWNLOADS = {
     "fast_forward_meeting_features.csv",
     "human_meeting_features_combined.csv",
 }
-SERVER_PORT: int = 5000
+SERVER_PORT: int = 3000
 
 data_dir: Path = DEFAULT_DATA_DIR
 lobby_slots: dict[str, dict[str, Any]] = {
@@ -158,7 +165,9 @@ def _lobby_payload(token: str = "") -> dict[str, Any]:
         "lan_url": f"http://{lan_ip}:{SERVER_PORT}",
         "games_logged_count": count_logged_games(),
         "csv_ready": {
-            "keystroke_trajectories": (data_dir / "keystroke_trajectories.csv").exists(),
+            "keystroke_trajectories": (
+                data_dir / "keystroke_trajectories.csv"
+            ).exists(),
             "meeting_features": (data_dir / "meeting_features.csv").exists(),
         },
     }
@@ -590,7 +599,9 @@ async def api_chat(request: Request) -> JSONResponse:
     rt_ms = data.get("rt_ms", 0)
 
     if player_id not in PLAYERS or engine is None:
-        raise HTTPException(status_code=400, detail="Invalid player_id or no active game")
+        raise HTTPException(
+            status_code=400, detail="Invalid player_id or no active game"
+        )
     try:
         engine.submit_chat(player_id, chat_type, args=args, rt_ms=rt_ms)
         _advance_meeting_bots()
@@ -608,7 +619,9 @@ async def api_vote(request: Request) -> JSONResponse:
     rt_ms = data.get("rt_ms", 0)
 
     if player_id not in PLAYERS or engine is None:
-        raise HTTPException(status_code=400, detail="Invalid player_id or no active game")
+        raise HTTPException(
+            status_code=400, detail="Invalid player_id or no active game"
+        )
     try:
         engine.submit_vote(player_id, target, rt_ms=rt_ms)
         _advance_meeting_bots()

@@ -1900,25 +1900,34 @@
           }
 
           const voteBtns = el("vote-buttons");
-          voteBtns.innerHTML = "";
           const canVote = obs.is_alive && !obs.has_submitted_vote;
-          m.alive_at_meeting.forEach((p) => {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "btn";
-            btn.disabled = !canVote;
-            btn.textContent = `Vote ${p} (${obs.player_names[p] || p})`;
-            btn.dataset.voteTarget = p;
-            voteBtns.appendChild(btn);
-          });
+          // Rebuild only when the options change: state arrives at 10 Hz, and replacing
+          // a button between mousedown and mouseup swallows the click.
+          const voteKey = JSON.stringify([
+            obs.game_id, m.meeting_id, canVote,
+            m.alive_at_meeting.map((p) => [p, obs.player_names[p] || p]),
+          ]);
+          if (voteBtns.dataset.renderKey !== voteKey) {
+            voteBtns.dataset.renderKey = voteKey;
+            voteBtns.innerHTML = "";
+            m.alive_at_meeting.forEach((p) => {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "btn";
+              btn.disabled = !canVote;
+              btn.textContent = `Vote ${p} (${obs.player_names[p] || p})`;
+              btn.dataset.voteTarget = p;
+              voteBtns.appendChild(btn);
+            });
 
-          const skipBtn = document.createElement("button");
-          skipBtn.type = "button";
-          skipBtn.className = "btn btn-warning";
-          skipBtn.disabled = !canVote;
-          skipBtn.textContent = "SKIP VOTE";
-          skipBtn.dataset.voteTarget = "SKIP";
-          voteBtns.appendChild(skipBtn);
+            const skipBtn = document.createElement("button");
+            skipBtn.type = "button";
+            skipBtn.className = "btn btn-warning";
+            skipBtn.disabled = !canVote;
+            skipBtn.textContent = "SKIP VOTE";
+            skipBtn.dataset.voteTarget = "SKIP";
+            voteBtns.appendChild(skipBtn);
+          }
 
           const vWait = el("vote-waiting-msg");
           if (obs.has_submitted_vote || !obs.is_alive) {
