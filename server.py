@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import socket
@@ -92,6 +94,14 @@ def count_logged_games() -> int:
         return sum(1 for line in f if line.strip())
 
 
+def _is_private_lan_ip(ip: str) -> bool:
+    try:
+        a = ipaddress.IPv4Address(ip)
+        return a.is_private and not a.is_loopback and not a.is_link_local
+    except ipaddress.AddressValueError:
+        return False
+
+
 def get_local_ip() -> str:
     """Detect host laptop LAN IP for Wi-Fi / hotspot multiplayer."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -99,16 +109,20 @@ def get_local_ip() -> str:
         sock.settimeout(0.5)
         sock.connect(("8.8.8.8", 80))
         ip = sock.getsockname()[0]
-        if ip:
+        if ip and _is_private_lan_ip(ip):
             return ip
     except OSError:
         pass
     finally:
         sock.close()
     try:
-        ip = socket.gethostbyname(socket.gethostname())
-        if ip and not ip.startswith("127."):
-            return ip
+        _, _, ips = socket.gethostbyname_ex(socket.gethostname())
+        for ip in ips:
+            if _is_private_lan_ip(ip):
+                return ip
+        for ip in ips:
+            if ip and not ip.startswith("127."):
+                return ip
     except OSError:
         pass
     return "127.0.0.1"
@@ -727,12 +741,27 @@ async def ws_endpoint(websocket: WebSocket) -> None:
         held_keys[player] = {"w": False, "a": False, "s": False, "d": False}
 
 
+class _LocalhostBannerFilter(logging.Filter):
+    """Show `http://localhost:PORT` instead of invalid `http://0.0.0.0:PORT` in Uvicorn logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if (
+            isinstance(record.args, tuple)
+            and len(record.args) == 3
+            and record.args[1] == "0.0.0.0"
+            and "Uvicorn running on" in str(record.msg)
+        ):
+            record.args = (record.args[0], "localhost", record.args[2])
+        return True
+
+
 if __name__ == "__main__":
+    logging.getLogger("uvicorn.error").addFilter(_LocalhostBannerFilter())
     lan_ip = get_local_ip()
     print("=" * 64)
     print("  Mini-Among Us 2D Real-Time Server (10 Hz + WebSockets)")
-    print(f"  Local URL : http://127.0.0.1:{SERVER_PORT}")
-    print(f"  Collector : http://127.0.0.1:{SERVER_PORT}/collector")
+    print(f"  Local URL : http://localhost:{SERVER_PORT}")
+    print(f"  Collector : http://localhost:{SERVER_PORT}/collector")
     print(f"  LAN URL   : http://{lan_ip}:{SERVER_PORT}")
     print(f"  LAN Coll. : http://{lan_ip}:{SERVER_PORT}/collector")
     print(f"  Log file  : {get_games_log_path()}")

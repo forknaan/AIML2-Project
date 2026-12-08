@@ -618,7 +618,7 @@
         </div>
         <div class="lan-pill">
           <span>Join URL:</span>
-          <strong id="lan-url">http://127.0.0.1:5000</strong>
+          <strong id="lan-url">http://127.0.0.1:3000</strong>
           <button class="btn btn-sm" id="copy-lan-btn" type="button">Copy</button>
         </div>
       </div>
@@ -2542,12 +2542,24 @@
 
       el("copy-lan-btn").addEventListener("click", async () => {
         const url = el("lan-url").textContent;
-        try {
-          await navigator.clipboard.writeText(url);
-          showLobbyFeedback(`Copied ${url} to clipboard!`, true);
-        } catch (_) {
-          showLobbyFeedback(`Share URL: ${url}`, true);
+        let copied = false;
+        if (navigator.clipboard && window.isSecureContext) {
+          try {
+            await navigator.clipboard.writeText(url);
+            copied = true;
+          } catch (_) {}
         }
+        if (!copied) {
+          const ta = document.createElement("textarea");
+          ta.value = url;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          try { copied = document.execCommand("copy"); } catch (_) {}
+          document.body.removeChild(ta);
+        }
+        showLobbyFeedback(copied ? `Copied ${url} to clipboard!` : `Share URL: ${url}`, true);
       });
 
       el("slots-grid").addEventListener("click", async (e) => {

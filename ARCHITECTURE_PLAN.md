@@ -97,7 +97,7 @@ Four independent tracks can be developed **simultaneously**:
 * **Track A (Motion Planning):** Build and test `motion_planner.py` (depends only on [engine.py](engine.py) geometry constants & `is_walkable`).
 * **Track B (RL Env & A2C Core):** Build `env.py` observation/reward/mask logic and single-process `a2c.py` network + rollout loop (verified with a stub navigator first, then wired to Track A's `RRTStarPlanner`).
 * **Track C (Social Bayes + `export_features.py` additive fields):** Build `social_bayes.py` (4-tier `AmongUsBayesNet` with MAP estimation, Likelihood Weighted Sampling, and `GroupKFold` evaluator) and verify on `data/synthetic/meeting_features.csv`.
-* **Track D (Human Data Collection):** Host playtest sessions via [server.py](server.py) and collect **~200 human games** in `data/games_log.jsonl`, running `python export_features.py` after each session.
+* **Track D (Human Data Collection):** Host playtest sessions via [server.py](server.py) (full live games in `data/games_log.jsonl` + Fast-Forward Meeting Collector `/collector` in `data/fast_forward_games_log.jsonl`) to collect **~200 human meetings/games**, running `python export_features.py` after each session.
 
 ### What Must Be Sequential (Strict Dependencies)
 
@@ -370,13 +370,13 @@ class AmongUsBayesNet:
 
 ### Module 5: Human Data Collection (~200 Games) (Parallel Track)
 
-* Host multiplayer sessions with `python server.py` over local Wi-Fi/hotspot; filter out pre-rebalance test games (e.g., `20261124_175008_40bf`) during training.
-* Target **~200 completed human games**. Because conditioning on multiple parent variables in `AmongUsBayesNet` can still leave rare CPT cells sparse, parameter sharing across player slots and MAP estimation with informative Dirichlet priors keep CPT estimates well-calibrated.
-* Run `python export_features.py` after each session to update `data/keystroke_trajectories.csv` and `data/meeting_features.csv`.
-* Fit and save the human social model:
+* Host multiplayer sessions with `python server.py` over local Wi-Fi/hotspot (`/` logs full 10 Hz games to `data/games_log.jsonl`; `/collector` logs rapid partial-observability meeting decisions to `data/fast_forward_games_log.jsonl`); filter out pre-rebalance test games (e.g., `20261124_175008_40bf`) during training.
+* Target **~200 completed human games / meeting scenarios**. Because conditioning on multiple parent variables in `AmongUsBayesNet` can still leave rare CPT cells sparse, parameter sharing across player slots and MAP estimation with informative Dirichlet priors keep CPT estimates well-calibrated.
+* Run `python export_features.py` after each session to update `data/keystroke_trajectories.csv`, `data/meeting_features.csv`, `data/fast_forward_meeting_features.csv`, and `data/human_meeting_features_combined.csv` (or `data/meeting_features.csv` if no fast-forward log exists yet).
+* Fit and save the human social model on the combined human meeting dataset:
 
 ```bash
-python social_bayes.py --input data/meeting_features.csv --human-only --save models/human_bayes_net.json
+python social_bayes.py --input data/human_meeting_features_combined.csv --human-only --save models/human_bayes_net.json
 ```
 
 ---

@@ -472,6 +472,11 @@ def export_all(
         writer.writeheader()
         writer.writerows(meeting_rows)
 
+    if (dst_dir / "fast_forward_games_log.jsonl").exists():
+        import collector
+
+        collector.export_collector_csvs(dst_dir)
+
     return (len(traj_rows), len(meeting_rows))
 
 
@@ -491,10 +496,16 @@ def main() -> None:
     )
     args = parser.parse_args()
     t_count, m_count = export_all(args.input, args.out_dir)
+    out_path = Path(args.out_dir)
     print(
-        f"Exported {t_count} rows to {Path(args.out_dir) / 'keystroke_trajectories.csv'} "
-        f"and {m_count} rows to {Path(args.out_dir) / 'meeting_features.csv'}."
+        f"Exported {t_count} rows to {out_path / 'keystroke_trajectories.csv'} "
+        f"and {m_count} rows to {out_path / 'meeting_features.csv'}."
     )
+    if (out_path / "fast_forward_games_log.jsonl").exists():
+        print(
+            f"Refreshed {out_path / 'fast_forward_meeting_features.csv'} and "
+            f"{out_path / 'human_meeting_features_combined.csv'}."
+        )
 
 
 if __name__ == "__main__":

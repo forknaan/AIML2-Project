@@ -5,9 +5,9 @@ A real-time 10 Hz 2D top-down social deduction environment ("Mini-Among Us") wit
 ## Architecture & Game Balance
 
 - `engine.py` — **100% pure Python (stdlib only)** 10 Hz (`dt = 0.1s`) 2D fixed-timestep state machine (`MiniAmongUsEngine`) with AABB room/hallway collision & wall sliding, exact Liang-Barsky `has_line_of_sight()`, `get_zone(x, y)`, `130 px/s` speed, `4` assigned tasks per Crewmate (`12` total to win, `5.0s` bot channel or interactive human mini-game), `80 px` kill range, `6.0s` / `8.0s` / `12.0s` kill cooldowns, `25.0s` Sabotage Lights cooldown (`220 px -> 85 px` Crewmate vision vs `260 px` Impostor vision), `2.0s` vent cooldown, `15.0s` emergency cooldown, and natural waypoint bots.
-- `server.py` + `templates/index.html` — FastAPI + WebSocket server (`0.0.0.0:5000`) with a 60fps HTML5 `<canvas>` renderer featuring raycasted wall shadows, Among Us bean characters & bone bodies, interactive task popups (Keypad, 1-to-5 Manifolds, Match 3 Wires, 3-Switch Lights Breaker), dramatic Meeting/Ejection banners, WebAudio SFX, and append-only JSONL logging to `data/games_log.jsonl`.
+- `server.py` + `templates/index.html` — FastAPI + WebSocket server (`0.0.0.0:3000`) with a 60fps HTML5 `<canvas>` renderer featuring raycasted wall shadows, Among Us bean characters & bone bodies, interactive task popups (Keypad, 1-to-5 Manifolds, Match 3 Wires, 3-Switch Lights Breaker), dramatic Meeting/Ejection banners, WebAudio SFX, and append-only JSONL logging to `data/games_log.jsonl`.
 - `collector.py` + `templates/collector.html` + `test_collector.py` — **Fast-Forward Meeting Collector** (`/collector`) that fast-forwards headless `engine.py` Map rounds into Meeting 1, presents one player's partial-observability briefing (`E1`–`E4` cues), records human Quick Chat + Vote + reaction times (`chat_rt_ms`, `vote_rt_ms`), and logs to `data/fast_forward_games_log.jsonl` without touching `data/games_log.jsonl`.
-- `export_features.py` — Deterministic pipeline exporting `data/games_log.jsonl` into `data/keystroke_trajectories.csv` (with `lights_out`) and `data/meeting_features.csv`.
+- `export_features.py` — Deterministic pipeline exporting `data/games_log.jsonl` into `data/keystroke_trajectories.csv` (with `lights_out`) and `data/meeting_features.csv` (and automatically refreshing `data/fast_forward_meeting_features.csv` + `data/human_meeting_features_combined.csv` when `data/fast_forward_games_log.jsonl` is present).
 - `test_engine.py` — Unit tests, LOS/partial-observability isolation checks, and 20-game headless balance benchmark.
 
 ## AI Architecture & Team Roadmap
@@ -39,10 +39,10 @@ python test_collector.py
 ```bash
 python server.py
 ```
-Open the printed LAN URL (`http://<your-local-ip>:5000`) on teammates' laptops or phones, claim slots `P0`–`P4` (empty slots can be filled with 2D bots), and click **Start Real-Time Game**.
+Open the printed LAN URL (`http://<your-local-ip>:3000`, or `http://localhost:3000` on the host machine) on teammates' laptops or phones, claim slots `P0`–`P4` (empty slots can be filled with 2D bots), and click **Start Real-Time Game**.
 
 ### 4. Rapid Human Data Collection (Fast-Forward Meeting Collector)
-Start the server (`python server.py`) and open **http://127.0.0.1:5000/collector** (or `<LAN URL>/collector`, or click **Fast-Forward Meeting Collector** in the lobby):
+Start the server (`python server.py`) and open **http://localhost:3000/collector** (or `http://<your-local-ip>:3000/collector`, or click **Fast-Forward Meeting Collector** in the lobby):
 1. Enter your **Name Tag**, choose Role (`Auto 35% Imp / 65% Crew` | `Crewmate` | `Impostor`) and Scenario mode (`Balanced` surfaces more vents and `E1`–`E4` cues), then click **Start Collecting Now**.
 2. Review your partial-observability minimap trail and `E1`–`E4` evidence cards, submit **1 Quick Chat statement** + **1 Vote** (reaction times are recorded automatically), and press `Enter` for the next scenario.
 3. Click **Export Collector CSVs** to generate `data/fast_forward_meeting_features.csv` and `data/human_meeting_features_combined.csv` (`is_human == 1` rows across both full games and fast-forward meetings, keeping `data/games_log.jsonl` untouched).
