@@ -1,0 +1,115 @@
+{
+  "config": {
+    "num_games": 1000,
+    "seed_start": 10000,
+    "seed_end": 10999,
+    "workers": 8,
+    "out_dir": "data\\synthetic"
+  },
+  "throughput": {
+    "sim_elapsed_sec": 27.531,
+    "total_elapsed_sec": 69.335,
+    "games_per_sec": 14.42
+  },
+  "outcomes": {
+    "crewmate_wins": 137,
+    "crewmate_win_rate": 0.137,
+    "impostor_wins": 863,
+    "impostor_win_rate": 0.863,
+    "win_reasons": {
+      "CREWMATES_ELIMINATED": 863,
+      "IMPOSTOR_EJECTED": 133,
+      "TASKS_COMPLETED": 4
+    }
+  },
+  "pacing": {
+    "avg_duration_sec": 43.98,
+    "median_duration_sec": 42.85,
+    "min_duration_sec": 7.3,
+    "max_duration_sec": 107.7,
+    "total_ticks": 439814,
+    "total_kills": 2714,
+    "avg_kills_per_game": 2.714,
+    "total_meetings": 1272,
+    "avg_meetings_per_game": 1.272,
+    "games_with_meetings": 955,
+    "games_with_meetings_pct": 95.5,
+    "body_reports": 1264,
+    "emergency_meetings": 8,
+    "sabotages": 1313,
+    "lights_out_tick_pct": 14.29
+  },
+  "schemas_and_sizes": {
+    "trajectory_rows": 1719888,
+    "trajectory_cols": 23,
+    "meeting_rows": 4494,
+    "meeting_cols": 23,
+    "matches_real_csv_headers": true,
+    "real_game_id_overlap": 0,
+    "files": [
+      {
+        "name": "keystroke_trajectories.csv.gz",
+        "bytes": 14020051,
+        "human_size": "13.37 MB",
+        "under_100mb": true
+      },
+      {
+        "name": "meeting_features.csv",
+        "bytes": 452634,
+        "human_size": "442.0 KB",
+        "under_100mb": true
+      }
+    ]
+  },
+  "class_balance": {
+    "meeting_impostor_rows": 1272,
+    "meeting_crewmate_rows": 3222,
+    "meeting_impostor_rate": 0.283,
+    "meeting_chat_types": {
+      "VOUCH": 589,
+      "CLAIM_LOC": 1074,
+      "PASS": 1398,
+      "ACCUSE": 1433
+    },
+    "logic_impossible_travel_rate_imp": 0.1604,
+    "logic_impossible_travel_rate_crew": 0.0,
+    "logic_witness_contradiction_rate_imp": 0.1934,
+    "logic_witness_contradiction_rate_crew": 0.0003,
+    "traj_roles": {
+      "CREWMATE": 1280074,
+      "IMPOSTOR": 439814
+    },
+    "traj_actions": {
+      "NONE": 1365357,
+      "DO_TASK": 348321,
+      "SABOTAGE": 1313,
+      "FIX_LIGHTS": 899,
+      "KILL": 2714,
+      "REPORT": 1264,
+      "VENT": 12,
+      "MEETING": 8
+    },
+    "traj_directions": {
+      "IDLE": 943523,
+      "SW": 68760,
+      "W": 172472,
+      "NW": 38237,
+      "SE": 75673,
+      "S": 138895,
+      "E": 189354,
+      "NE": 37041,
+      "N": 55933
+    }
+  },
+  "nan_and_leakage_checks": {
+    "traj_nan_counts": {},
+    "meet_nan_counts": {
+      "chat_rt_ms": 4494,
+      "vote_rt_ms": 4494
+    },
+    "voted_for_impostor_rate_imp": 0.0,
+    "voted_for_impostor_rate_crew": 0.1809,
+    "kill_cooldown_gt0_impostor_ticks": 312903,
+    "kill_cooldown_gt0_crewmate_ticks": 0
+  }
+}

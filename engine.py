@@ -4,6 +4,12 @@ Fixed-timestep continuous 2D top-down simulation (TICK_RATE = 10 Hz, dt = 0.1s)
 with AABB room + hallway collision, diagonal wall sliding, fog-of-war partial
 observability, real-time cooldowns, structured Quick Chat meetings, and
 complete 10 Hz keystroke/trajectory logging.
+
+References:
+- Game mechanics inspired by Innersloth LLC (2018), *Among Us*.
+- Liang & Barsky (1984), "A New Concept and Method for Line Clipping", ACM TOG 3(1).
+- Cormen et al. (2009), *Introduction to Algorithms* (3rd ed.), MIT Press (BFS room routing).
+- Full bibliography & AI-tool attribution: REFERENCES.md.
 """
 
 from __future__ import annotations
@@ -223,7 +229,7 @@ def _clip_segment_rect(
     rx2: float,
     ry2: float,
 ) -> tuple[float, float] | None:
-    """Liang-Barsky clip of parametric segment `P(t) = (x1+t*dx, y1+t*dy)`, `t in [0,1]`."""
+    """Liang-Barsky parametric segment-AABB clip `P(t) = (x1+t*dx, y1+t*dy)` (Liang & Barsky, 1984)."""
     t0, t1 = 0.0, 1.0
     for p, q in (
         (-dx, x1 - rx1),
@@ -440,7 +446,7 @@ def min_walk_dist_to_room(x: float, y: float, target_room: str) -> float:
 
 
 def _compute_room_bfs_parents() -> dict[str, dict[str, str | None]]:
-    """Precompute next-room lookup over NORMAL_EDGES for smooth bot routing."""
+    """Precompute BFS shortest-hop next-room lookup over NORMAL_EDGES (Cormen et al., 2009)."""
     next_hop: dict[str, dict[str, str | None]] = {}
     for target in ROOMS:
         parent: dict[str, str | None] = {target: None}
@@ -1650,7 +1656,8 @@ class MiniAmongUsEngine:
     def get_observation(self, player_id: str) -> dict[str, Any]:
         """Strict per-player partial-observability snapshot.
 
-        NEVER exposes off-vision players or bodies, hidden roles, or vents to Crewmates.
+        NEVER exposes off-vision players or bodies to alive players, or hidden roles
+        or vents to Crewmates. Eliminated spectators receive full-map players and bodies.
         """
         if player_id not in self.roles:
             raise ValueError(f"Unknown player_id: {player_id}")
@@ -1679,38 +1686,42 @@ class MiniAmongUsEngine:
 
         visible_players: list[dict[str, Any]] = []
         visible_bodies: list[dict[str, Any]] = []
-        if is_alive and self.phase != "GAME_OVER":
+        if self.phase != "GAME_OVER":
             for other in PLAYERS:
                 if other == player_id or other not in self.alive_set:
                     continue
                 ox, oy = self.positions[other]
-                if (px - ox) ** 2 + (py - oy) ** 2 <= r2 and has_line_of_sight(px, py, ox, oy):
-                    ovx, ovy = self.velocities[other]
-                    visible_players.append(
-                        {
-                            "player_id": other,
-                            "x": round(ox, 1),
-                            "y": round(oy, 1),
-                            "vx": round(ovx, 1),
-                            "vy": round(ovy, 1),
-                            "is_doing_task": self.is_doing_task[other],
-                            "task_progress_ratio": (
-                                round(
-                                    min(
-                                        1.0,
-                                        self.task_progress[other]
-                                        / max(0.1, self.active_task_duration[other]),
-                                    ),
-                                    3,
-                                )
-                                if self.is_doing_task[other]
-                                else 0.0
-                            ),
-                        }
-                    )
+                if is_alive and not (
+                    (px - ox) ** 2 + (py - oy) ** 2 <= r2 and has_line_of_sight(px, py, ox, oy)
+                ):
+                    continue
+                ovx, ovy = self.velocities[other]
+                visible_players.append(
+                    {
+                        "player_id": other,
+                        "x": round(ox, 1),
+                        "y": round(oy, 1),
+                        "vx": round(ovx, 1),
+                        "vy": round(ovy, 1),
+                        "is_doing_task": self.is_doing_task[other],
+                        "task_progress_ratio": (
+                            round(
+                                min(
+                                    1.0,
+                                    self.task_progress[other]
+                                    / max(0.1, self.active_task_duration[other]),
+                                ),
+                                3,
+                            )
+                            if self.is_doing_task[other]
+                            else 0.0
+                        ),
+                    }
+                )
             for b in self.bodies:
-                if (px - b["x"]) ** 2 + (py - b["y"]) ** 2 <= r2 and has_line_of_sight(
-                    px, py, b["x"], b["y"]
+                if not is_alive or (
+                    (px - b["x"]) ** 2 + (py - b["y"]) ** 2 <= r2
+                    and has_line_of_sight(px, py, b["x"], b["y"])
                 ):
                     visible_bodies.append(dict(b))
 

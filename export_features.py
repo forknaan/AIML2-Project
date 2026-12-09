@@ -3,6 +3,10 @@
 Reads raw ground-truth JSONL records from `data/games_log.jsonl` and generates:
 1. `data/keystroke_trajectories.csv` (1 row per alive player per 10 Hz tick)
 2. `data/meeting_features.csv` (1 row per alive player per meeting)
+
+References:
+- Game rules & sightings based on Innersloth LLC (2018), *Among Us*.
+- Social deduction & causal evidence features support `social_bayes.py` (Koller & Friedman, 2009); see REFERENCES.md.
 """
 
 from __future__ import annotations
@@ -24,6 +28,9 @@ from engine import (
     min_walk_dist_to_room,
     parse_time_window,
 )
+
+HUMAN_CHAT_WEIGHT: float = 3.0
+BOT_CHAT_WEIGHT: float = 1.0
 
 KEYSTROKE_TRAJECTORY_COLUMNS: tuple[str, ...] = (
     "game_id",
@@ -75,6 +82,13 @@ MEETING_FEATURE_COLUMNS: tuple[str, ...] = (
     "logic_impossible_travel",
     "logic_witness_contradiction",
     "voted_for_impostor",
+    "body_proximity",
+    "task_bar_discrepancy",
+    "saw_vent",
+    "human_vouches_received",
+    "human_accusations_received",
+    "weighted_vouches_received",
+    "weighted_accusations_received",
 )
 
 
@@ -288,6 +302,7 @@ def extract_meeting_rows(game: dict[str, Any]) -> list[dict[str, Any]]:
         quick_chat = m.get("quick_chat", [])
         chat_by_player = {c["player"]: c for c in quick_chat}
         votes = m.get("votes", {})
+        alive_at_meeting_set = set(m["alive_at_meeting"])
         is_body_report = (
             m["trigger"] == "BODY_REPORT"
             and m.get("body_x") is not None
@@ -310,12 +325,27 @@ def extract_meeting_rows(game: dict[str, Any]) -> list[dict[str, Any]]:
             rooms_visited: set[str] = set()
             witnesses: set[str] = set()
             last_wit_x, last_wit_y = SPAWN_POINTS[pid]
+            last_alive_wit_x, last_alive_wit_y = SPAWN_POINTS[pid]
+            ever_alive_witnessed = False
+            task_bar_discrepancy = 0
+            ch_active = False
+            ch_start_t = 0.0
+            ch_bar_start = int(round_ticks[0].get("tasks_completed_total", 0)) if round_ticks else 0
+            ch_witnessed = False
+            prev_bar = ch_bar_start
             p_tick_count = 0
 
             for tick in round_ticks:
+                t_now = float(tick["t"])
+                bar_now = int(tick.get("tasks_completed_total", 0))
                 p_map = tick.get("players", {})
+                is_report_tick = any(
+                    od.get("action") == "REPORT" for od in p_map.values()
+                )
                 pdata = p_map.get(pid)
                 if pdata is None:
+                    ch_active = False
+                    prev_bar = bar_now
                     continue
                 p_tick_count += 1
 
@@ -325,13 +355,20 @@ def extract_meeting_rows(game: dict[str, Any]) -> list[dict[str, Any]]:
 
                 # Who saw `pid` on this tick
                 saw_pid = False
+                saw_pid_alive = False
                 for other, odata in p_map.items():
                     if other != pid and pid in odata.get("visible_players", []):
                         witnesses.add(other)
                         saw_pid = True
+                        if other in alive_at_meeting_set:
+                            saw_pid_alive = True
                 if saw_pid:
                     last_wit_x = float(pdata["x"])
                     last_wit_y = float(pdata["y"])
+                if saw_pid_alive:
+                    ever_alive_witnessed = True
+                    last_alive_wit_x = float(pdata["x"])
+                    last_alive_wit_y = float(pdata["y"])
 
                 speed_sum += math.hypot(float(pdata["vx"]), float(pdata["vy"]))
 
@@ -343,6 +380,26 @@ def extract_meeting_rows(game: dict[str, Any]) -> list[dict[str, Any]]:
                     int(keys.get("d", 0)),
                 )
                 doing_task = bool(pdata.get("is_doing_task", False))
+                if doing_task:
+                    if not ch_active:
+                        ch_active = True
+                        ch_start_t = t_now
+                        ch_bar_start = prev_bar
+                        ch_witnessed = saw_pid_alive
+                    elif saw_pid_alive:
+                        ch_witnessed = True
+                elif ch_active:
+                    if saw_pid_alive:
+                        ch_witnessed = True
+                    if (
+                        (not is_report_tick)
+                        and ch_witnessed
+                        and (t_now - ch_start_t) >= 1.5
+                        and (bar_now - ch_bar_start) <= 0
+                    ):
+                        task_bar_discrepancy = 1
+                    ch_active = False
+
                 if k_tuple == (0, 0, 0, 0) and not doing_task:
                     idle_ticks += 1
 
@@ -356,11 +413,30 @@ def extract_meeting_rows(game: dict[str, Any]) -> list[dict[str, Any]]:
                 if zone in ROOMS:
                     rooms_visited.add(zone)
 
+                prev_bar = bar_now
+
             # Also count explicit kill/vent witnesses from events
             for ev in round_events:
                 if ev.get("type") in ("KILL", "VENT") and ev.get("player") == pid:
                     witnesses.update(ev.get("witnesses", []))
             witnesses.discard(pid)
+
+            saw_vent_ev = any(
+                ev.get("type") == "VENT"
+                and ev.get("player") == pid
+                and any(
+                    w in alive_at_meeting_set and w != pid
+                    for w in ev.get("witnesses", [])
+                )
+                for ev in round_events
+            )
+            saw_vent_chat = any(
+                c["type"] == "ACCUSE"
+                and c.get("args", {}).get("target") == pid
+                and c.get("args", {}).get("reason") == "SAW_VENT"
+                for c in quick_chat
+            )
+            saw_vent = 1 if (saw_vent_ev or saw_vent_chat) else 0
 
             time_alone_ratio = (
                 round(alone_ticks / p_tick_count, 6) if p_tick_count > 0 else 0.0
@@ -381,24 +457,44 @@ def extract_meeting_rows(game: dict[str, Any]) -> list[dict[str, Any]]:
                 if is_body_report
                 else -1.0
             )
+            if not is_body_report:
+                body_proximity = -1.0
+            elif m["caller"] == pid:
+                body_proximity = 0.0
+            elif ever_alive_witnessed:
+                body_proximity = round(
+                    math.hypot(last_alive_wit_x - bx, last_alive_wit_y - by), 1
+                )
+            else:
+                body_proximity = -1.0
 
             chat_entry = chat_by_player.get(
                 pid, {"type": "PASS", "order": -1, "args": {}, "rt_ms": None}
             )
-            vouches_received = sum(
-                1
-                for c in quick_chat
-                if c["player"] != pid
-                and c["type"] == "VOUCH"
-                and c.get("args", {}).get("target") == pid
-            )
-            accusations_received = sum(
-                1
-                for c in quick_chat
-                if c["player"] != pid
-                and c["type"] == "ACCUSE"
-                and c.get("args", {}).get("target") == pid
-            )
+            vouches_received = 0
+            human_vouches_received = 0
+            weighted_vouches_received = 0.0
+            accusations_received = 0
+            human_accusations_received = 0
+            weighted_accusations_received = 0.0
+            for c in quick_chat:
+                speaker = c["player"]
+                if speaker == pid or c.get("args", {}).get("target") != pid:
+                    continue
+                speaker_is_human = bool(players_meta.get(speaker, {}).get("is_human", False))
+                w = HUMAN_CHAT_WEIGHT if speaker_is_human else BOT_CHAT_WEIGHT
+                if c["type"] == "VOUCH":
+                    vouches_received += 1
+                    if speaker_is_human:
+                        human_vouches_received += 1
+                    weighted_vouches_received += w
+                elif c["type"] == "ACCUSE":
+                    accusations_received += 1
+                    if speaker_is_human:
+                        human_accusations_received += 1
+                    weighted_accusations_received += w
+            weighted_vouches_received = round(weighted_vouches_received, 2)
+            weighted_accusations_received = round(weighted_accusations_received, 2)
             vote_entry = votes.get(pid, {"target": "SKIP", "rt_ms": None})
 
             imp_travel, wit_contra = _compute_continuous_logic_flags(
@@ -433,6 +529,13 @@ def extract_meeting_rows(game: dict[str, Any]) -> list[dict[str, Any]]:
                     "logic_impossible_travel": imp_travel,
                     "logic_witness_contradiction": wit_contra,
                     "voted_for_impostor": 1 if vote_entry["target"] == impostor_id else 0,
+                    "body_proximity": body_proximity,
+                    "task_bar_discrepancy": task_bar_discrepancy,
+                    "saw_vent": saw_vent,
+                    "human_vouches_received": human_vouches_received,
+                    "human_accusations_received": human_accusations_received,
+                    "weighted_vouches_received": weighted_vouches_received,
+                    "weighted_accusations_received": weighted_accusations_received,
                 }
             )
     return rows

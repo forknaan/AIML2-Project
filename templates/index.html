@@ -639,6 +639,7 @@
         </label>
         <button id="start-game-btn" class="btn btn-primary" type="button">Start Real-Time Game</button>
         <a class="btn btn-purple" href="/collector" style="text-decoration:none;">Fast-Forward Meeting Collector</a>
+        <a class="btn btn-warning" href="/planner-test" style="text-decoration:none;">RRT* Motion Planner Lab</a>
       </div>
 
       <div class="data-bar">
@@ -699,7 +700,7 @@
           <div class="card">
             <h3>Controls &amp; HUD</h3>
             <div id="dead-banner" class="error-toast hidden" style="margin-top:0; margin-bottom:8px; font-weight:700;">
-              You were eliminated. Spectating until the game concludes.
+              You were eliminated. Spectating full map until the game concludes.
             </div>
 
             <div class="hud-actions">
@@ -894,7 +895,7 @@
       const el = (id) => document.getElementById(id);
 
       // -----------------------------------------------------------------------
-      // Synthesized WebAudio SFX (Zero External Assets)
+      // Synthesized WebAudio SFX (W3C Web Audio API; Zero External Assets)
       // -----------------------------------------------------------------------
       class SoundEngine {
         constructor() {
@@ -1488,8 +1489,7 @@
           sfx.kill();
           triggerKillFlash();
           closeMiniGame(false);
-        }
-        if ((obs.visible_bodies || []).length > prevVisibleBodyCount) {
+        } else if ((obs.visible_bodies || []).length > prevVisibleBodyCount) {
           sfx.kill();
         }
         if (obs.my_role === "IMPOSTOR" && prevKillCooldown < 1.0 && (obs.kill_cooldown || 0) >= 11.0) {
@@ -2004,6 +2004,7 @@
 
       // -----------------------------------------------------------------------
       // Exact 2D Raycasted Visibility Polygon (Wall Shadows)
+      // Ref: Amit Patel, "2D Visibility" (Red Blob Games) & W3C Canvas 2D Context
       // -----------------------------------------------------------------------
       function castRayInOpenSpace(ox, oy, dx, dy, maxDist, openRects) {
         let t = 0;
@@ -2406,15 +2407,15 @@
             drawBeanCharacter(ctx, mePos.x, mePos.y, obs.my_player, myLbl, obs.is_doing_task, obs.task_progress_ratio || 0, true, false, facingDir[obs.my_player] || 1, bob, leg, now);
           }
 
-          // 10. True 2D Raycasted Wall-Shadow Visibility Mask
-          if (fogCtx) {
+          // 10. True 2D Raycasted Wall-Shadow Visibility Mask (disabled in Spectator view)
+          if (fogCtx && obs.is_alive) {
             const vr = obs.vision_radius || 220;
             fogCtx.globalCompositeOperation = "source-over";
             fogCtx.clearRect(0, 0, 1200, 800);
             fogCtx.fillStyle = obs.lights_out ? "rgba(2, 4, 9, 0.96)" : "rgba(4, 7, 13, 0.90)";
             fogCtx.fillRect(0, 0, 1200, 800);
 
-            if (obs.is_alive && geom.open_rects) {
+            if (geom.open_rects) {
               const poly = computeVisibilityPolygon(mePos.x, mePos.y, vr, geom.open_rects);
               if (poly.length > 2) {
                 fogCtx.save();
@@ -2435,6 +2436,25 @@
               }
             }
             ctx.drawImage(fogCanvas, 0, 0);
+          } else if (!obs.is_alive) {
+            if (obs.lights_out) {
+              ctx.fillStyle = "rgba(15, 23, 42, 0.18)";
+              ctx.fillRect(0, 0, 1200, 800);
+            }
+            ctx.save();
+            ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+            ctx.strokeStyle = "#38bdf8";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.roundRect(455, 14, 290, 32, 16);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = "#38bdf8";
+            ctx.font = "700 13px system-ui, sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText("SPECTATOR VIEW — FULL MAP", 600, 30);
+            ctx.restore();
           }
         }
 

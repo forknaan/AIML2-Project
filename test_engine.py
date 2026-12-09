@@ -285,6 +285,98 @@ def test_continuous_logic_flags() -> None:
     assert m_rows["P3"]["logic_impossible_travel"] == 1      # Cannot reach Electrical from Medbay in 0:00-0:01
 
 
+def test_e1_e3_additive_meeting_features() -> None:
+    """Verify additive E1-E3 columns: body_proximity, task_bar_discrepancy, and saw_vent."""
+    eng = _controlled_engine(impostor="P0")
+    # Place P0 (Imp) + P1 (Crewmate witness) at Admin_Swipe; P2 completes genuine task in Medbay;
+    # P3 sits isolated far away in Reactor; P4 waits in Cafeteria to report a body.
+    eng.positions["P0"] = (915.0, 120.0)
+    eng.positions["P1"] = (955.0, 120.0)  # 40px from P0 in Admin
+    eng.positions["P3"] = (210.0, 610.0)  # Reactor (isolated, never witnessed)
+
+    # P2 finishes a genuine task outside Reactor/Admin while watched by P4
+    st_p2 = next(
+        st for st in eng.assigned_tasks["P2"] if st["room"] not in ("Reactor", "Admin")
+    )
+    eng.positions["P2"] = (st_p2["x"], st_p2["y"])
+    eng.positions["P4"] = (st_p2["x"] + 25.0, st_p2["y"])
+
+    # Tick 0: P0 starts fake task in Admin (watched by P1) AND P2 starts real task (watched by P4)
+    eng.step({"P0": {"interact": True}, "P2": {"interact": True}}, dt=0.1)
+    dur_p2 = eng.active_task_duration["P2"]
+    # Hold for 2.0s while P0 fakes task and leaves after 2.0s with zero task bar increment
+    for _ in range(19):
+        eng.step({}, dt=0.1)
+    # P0 stops faking by moving slightly at t=2.1s -> P2 hasn't finished yet!
+    eng.step({"P0": {"d": True}}, dt=0.1)
+
+    # Finish P2's genuine task (still watched by P4)
+    rem_ticks = max(1, int(round((dur_p2 - 2.1) / 0.1)) + 1)
+    for _ in range(rem_ticks):
+        eng.step({}, dt=0.1)
+    assert eng.tasks_completed_total >= 1
+
+    # Now move P0 to Vent_Admin (1065, 265) and P1 nearby to witness P0 venting -> Medbay
+    v_admin = next(v for v in VENTS if v["id"] == "Vent_Admin")
+    eng.positions["P0"] = (v_admin["x"], v_admin["y"])
+    eng.positions["P1"] = (1000.0, 265.0)
+    eng.step({"P0": {"vent": True}}, dt=0.1)
+
+    # Advance to t >= 15s and trigger a BODY_REPORT in Storage by P4 on a placed body of P1?
+    # Wait: keep P1 alive! Let P0 kill P1? No, test P4 reporting a body of another victim!
+    # Wait: let's add a kill of P2 in Medbay? Wait: easier — P0 moves to Medbay where we put P2, kills P2, P4 walks in & reports!
+    while eng.kill_cooldown > 0.0:
+        eng.step({}, dt=0.1)
+    eng.positions["P0"] = (200.0, 190.0)
+    eng.positions["P2"] = (240.0, 190.0)
+    eng.step({"P0": {"kill": True}}, dt=0.1)
+    eng.positions["P4"] = (240.0, 190.0)
+    eng.step({"P4": {"interact": True}}, dt=0.1)
+    assert eng.phase == "MEETING_CHAT"
+    assert eng.current_meeting is not None
+
+    eng.is_human["P1"] = True
+    eng.is_human["P4"] = True
+    for spk in list(eng.speaking_order):
+        if spk == "P1":
+            eng.submit_chat(spk, "ACCUSE", {"target": "P0", "reason": "SUSPICIOUS"})
+        elif spk == "P3":
+            eng.submit_chat(spk, "ACCUSE", {"target": "P0", "reason": "BAD_ALIBI"})
+        elif spk in ("P4", "P0"):
+            eng.submit_chat(spk, "VOUCH", {"target": "P3", "room": "Cafeteria"})
+        else:
+            eng.submit_chat(spk, "PASS", {})
+    eng.step_votes({p: "SKIP" for p in eng.current_meeting["alive_at_meeting"]})
+    eng.phase = "GAME_OVER"
+    eng.winner = "IMPOSTOR"
+    eng.win_reason = "TIME_LIMIT"
+
+    rows = {r["player_id"]: r for r in extract_meeting_rows(eng.to_game_log())}
+    # Reporter P4 -> body_proximity == 0.0; unseen P3 -> -1.0; P0 & P1 were seen by alive witnesses
+    assert rows["P4"]["body_proximity"] == 0.0
+    assert rows["P3"]["body_proximity"] == -1.0
+    assert rows["P0"]["body_proximity"] >= 0.0
+    assert rows["P1"]["body_proximity"] > 0.0
+    # Fake-tasking P0 -> task_bar_discrepancy == 1; genuine-tasking Crewmates -> 0
+    assert rows["P0"]["task_bar_discrepancy"] == 1
+    assert rows["P1"]["task_bar_discrepancy"] == 0
+    assert rows["P3"]["task_bar_discrepancy"] == 0
+    # Venting P0 witnessed by alive P1 -> saw_vent == 1; others -> 0
+    assert rows["P0"]["saw_vent"] == 1
+    assert rows["P1"]["saw_vent"] == 0
+    assert rows["P3"]["saw_vent"] == 0
+    assert rows["P4"]["saw_vent"] == 0
+    # Human vs Bot chat weighting: 1 human (3.0) + 1 bot (1.0) = 4.0
+    assert rows["P0"]["accusations_received"] == 2
+    assert rows["P0"]["human_accusations_received"] == 1
+    assert rows["P0"]["weighted_accusations_received"] == 4.0
+    assert rows["P3"]["vouches_received"] == 2
+    assert rows["P3"]["human_vouches_received"] == 1
+    assert rows["P3"]["weighted_vouches_received"] == 4.0
+    assert rows["P1"]["human_accusations_received"] == 0
+    assert rows["P1"]["weighted_accusations_received"] == 0.0
+
+
 async def _check_partial_observability_async() -> None:
     """Verify strict partial observability in Engine & FastAPI /api/state."""
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -335,6 +427,20 @@ async def _check_partial_observability_async() -> None:
             server.engine.positions[imp] = (470.0, 100.0)   # Cafeteria top-left (150px away, wall between!)
             res_wall = await client.get(f"/api/state?player={crew}")
             assert all(vp["player_id"] != imp for vp in res_wall.json()["visible_players"])
+
+            # Eliminated spectator receives full-map players & bodies without role/vent spoilers
+            server.engine.alive_set.discard(crew)
+            res_dead = await client.get(f"/api/state?player={crew}")
+            assert res_dead.status_code == 200
+            dead_payload = res_dead.json()
+            assert dead_payload["is_alive"] is False
+            assert {vp["player_id"] for vp in dead_payload["visible_players"]} == set(
+                server.engine.alive_players()
+            )
+            assert len(dead_payload["visible_bodies"]) == 1
+            assert "vents" not in dead_payload["map_geometry"]
+            assert "kill_cooldown" not in dead_payload
+            assert "IMPOSTOR" not in json.dumps(dead_payload)
 
         server.reset_server_state(custom_data_dir=server.DEFAULT_DATA_DIR)
 
@@ -479,6 +585,9 @@ def main() -> None:
 
     test_continuous_logic_flags()
     print("[PASS] Continuous Logical Agent flags verified.")
+
+    test_e1_e3_additive_meeting_features()
+    print("[PASS] Additive E1-E3 meeting features (body_proximity, task_bar_discrepancy, saw_vent) verified.")
 
     asyncio.run(_check_partial_observability_async())
     print("[PASS] Strict partial observability, LOS wall occlusion, & FastAPI /api/state isolation verified.")

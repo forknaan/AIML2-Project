@@ -4,6 +4,10 @@ Runs a deterministic 10 Hz simulation loop (`dt = 0.1s`), accepts held WASD
 keystrokes and one-shot triggers over WebSockets, and broadcasts strict
 per-player partial-observability snapshots (never leaking off-vision positions,
 hidden roles, or vents to Crewmates).
+
+References:
+- Ramírez, FastAPI / Starlette; Encode, Uvicorn & HTTPX; Jinja2.
+- Game concepts inspired by Innersloth LLC (2018), *Among Us*; see REFERENCES.md.
 """
 
 from __future__ import annotations
@@ -31,15 +35,29 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 import uvicorn
 
 from engine import (
+    CORRIDOR_VISUAL_RECTS,
     DEFAULT_DT,
+    EMERGENCY_BUTTON_POS,
+    LIGHTS_PANEL_POS,
     MiniAmongUsEngine,
+    PLAYER_RADIUS,
     PLAYERS,
+    ROOM_AABBS,
+    ROOM_CENTERS,
+    SPAWN_POINTS,
+    TASK_STATIONS,
+    VENTS,
+    WALKABLE_RECTS,
+    WORLD_HEIGHT,
+    WORLD_WIDTH,
     choose_bot_chat,
     choose_bot_step_input,
     choose_bot_vote,
+    is_walkable,
 )
 import collector
 import export_features
+from motion_planner import RRTStarPlanner
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = BASE_DIR / "data"
@@ -482,6 +500,94 @@ async def api_collector_export() -> JSONResponse:
     return JSONResponse(collector.export_collector_csvs(data_dir))
 
 
+@app.get("/planner-test", response_class=HTMLResponse)
+async def planner_test_page() -> HTMLResponse:
+    html = (TEMPLATES_DIR / "planner_test.html").read_text(encoding="utf-8")
+    return HTMLResponse(content=html)
+
+
+@app.get("/api/planner/map")
+async def api_planner_map() -> JSONResponse:
+    return JSONResponse(
+        {
+            "world_width": WORLD_WIDTH,
+            "world_height": WORLD_HEIGHT,
+            "player_radius": PLAYER_RADIUS,
+            "rooms": {r: list(coords) for r, coords in ROOM_AABBS.items()},
+            "corridors": {c: list(coords) for c, coords in CORRIDOR_VISUAL_RECTS.items()},
+            "walkable_rects": [list(r) for r in WALKABLE_RECTS],
+            "task_stations": [dict(st) for st in TASK_STATIONS],
+            "room_centers": {r: list(pt) for r, pt in ROOM_CENTERS.items()},
+            "spawn_points": {p: list(pt) for p, pt in SPAWN_POINTS.items()},
+            "emergency_button": list(EMERGENCY_BUTTON_POS),
+            "lights_panel": list(LIGHTS_PANEL_POS),
+            "vents": [dict(v) for v in VENTS],
+        }
+    )
+
+
+def _run_single_plan(req: dict[str, Any]) -> dict[str, Any]:
+    start_raw = req.get("start")
+    goal_raw = req.get("goal")
+    if not (isinstance(start_raw, (list, tuple)) and len(start_raw) == 2):
+        raise ValueError("Invalid start coordinate")
+    if not (isinstance(goal_raw, (list, tuple)) and len(goal_raw) == 2):
+        raise ValueError("Invalid goal coordinate")
+    start = (float(start_raw[0]), float(start_raw[1]))
+    goal = (float(goal_raw[0]), float(goal_raw[1]))
+    if not is_walkable(start[0], start[1], PLAYER_RADIUS):
+        raise ValueError(f"Start point {start} is outside walkable space")
+    if not is_walkable(goal[0], goal[1], PLAYER_RADIUS):
+        raise ValueError(f"Goal point {goal} is outside walkable space")
+
+    threats_in = req.get("threats") or []
+    threats = [
+        (float(t[0]), float(t[1]), float(t[2]), float(t[3]))
+        for t in threats_in
+        if isinstance(t, (list, tuple)) and len(t) == 4
+    ]
+    max_iter = max(20, min(2000, int(req.get("max_iter", 400))))
+    step_size = max(15.0, min(120.0, float(req.get("step_size", 42.0))))
+    rewire = bool(req.get("rewire", True))
+    force_tree = bool(req.get("force_tree", False))
+    seed_val = req.get("seed")
+    seed = int(seed_val) if seed_val is not None else None
+
+    planner = RRTStarPlanner(step_size=step_size, rewire=rewire)
+    res = planner.plan_with_tree(
+        start=start,
+        goal=goal,
+        threats=threats,
+        max_iter=max_iter,
+        seed=seed,
+        force_tree=force_tree,
+    )
+    return {
+        "id": req.get("id"),
+        "path": [[pt[0], pt[1]] for pt in res.path],
+        "tree_nodes": [[pt[0], pt[1]] for pt in res.tree_nodes],
+        "tree_edges": [[e[0], e[1]] for e in res.tree_edges],
+        "cost": res.cost,
+        "connected": res.connected,
+        "iterations": res.iterations,
+        "elapsed_ms": res.elapsed_ms,
+    }
+
+
+@app.post("/api/planner/plan")
+async def api_planner_plan(request: Request) -> JSONResponse:
+    data = await request.json()
+    try:
+        if isinstance(data, dict) and isinstance(data.get("batch"), list):
+            results = [_run_single_plan(item) for item in data["batch"]]
+            return JSONResponse({"results": results})
+        if not isinstance(data, dict):
+            raise ValueError("Expected JSON object")
+        return JSONResponse(_run_single_plan(data))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/lobby")
 async def api_lobby(token: str = Query(default="")) -> JSONResponse:
     return JSONResponse(_lobby_payload(token=token))
@@ -786,6 +892,7 @@ if __name__ == "__main__":
     print("  Mini-Among Us 2D Real-Time Server (10 Hz + WebSockets)")
     print(f"  Local URL : http://127.0.0.1:{SERVER_PORT}")
     print(f"  Collector : http://127.0.0.1:{SERVER_PORT}/collector")
+    print(f"  RRT* Lab  : http://127.0.0.1:{SERVER_PORT}/planner-test")
     print(f"  LAN URL   : http://{lan_ip}:{SERVER_PORT}")
     print(f"  LAN Coll. : http://{lan_ip}:{SERVER_PORT}/collector")
     print(f"  Log file  : {get_games_log_path()}")

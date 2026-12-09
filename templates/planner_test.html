@@ -1,0 +1,1312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mini-Among Us 2D — RRT* Motion Planner Visual Test Lab</title>
+  <style>
+    :root {
+      --bg: #05080f;
+      --panel: #101827;
+      --panel-2: #172236;
+      --border: #283750;
+      --text: #e6edf7;
+      --muted: #93a4bf;
+      --cyan: #22d3ee;
+      --red: #f87171;
+      --amber: #facc15;
+      --purple: #a855f7;
+      --green: #34d399;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #0e182c 0%, var(--bg) 65%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+
+    .container { max-width: 1380px; margin: 0 auto; padding: 14px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+    }
+
+    h2, h3 { margin: 0 0 6px 0; font-weight: 700; }
+    .muted { color: var(--muted); font-size: 0.86rem; }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      padding: 8px 13px;
+      border-radius: 8px;
+      font-size: 0.87rem;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .btn:hover:not(:disabled) { background: #22304a; border-color: #4b6591; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: #0e7490; border-color: #22d3ee; color: #ecfeff; }
+    .btn-warning { background: #78350f; border-color: #facc15; color: #fefce8; }
+    .btn-success { background: #065f46; border-color: #34d399; color: #ecfdf5; }
+    .btn-danger { background: #7f1d1d; border-color: #f87171; color: #fef2f2; }
+    .btn.active-mode { background: #0e7490; border-color: #22d3ee; color: #ecfeff; }
+
+    select, input[type="range"] { accent-color: var(--cyan); }
+    select {
+      background: #0b121f;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 0.86rem;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .mode-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      align-items: center;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 1.55fr 0.75fr;
+      gap: 12px;
+      align-items: start;
+    }
+    @media (max-width: 1020px) { .layout { grid-template-columns: 1fr; } }
+
+    .canvas-wrap {
+      background: #050912;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      cursor: crosshair;
+    }
+    #planner-canvas { width: 100%; height: auto; display: block; }
+
+    .stat-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin: 10px 0;
+    }
+    .stat-box {
+      background: #0b1322;
+      border: 1px solid #22304a;
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .stat-label { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; }
+    .stat-val { font-size: 1.05rem; font-weight: 700; margin-top: 2px; }
+
+    .bot-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .bot-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 10px;
+      background: #0b1322;
+      border: 1px solid #22304a;
+      border-left-width: 4px;
+      border-radius: 8px;
+      font-size: 0.84rem;
+    }
+
+    .event-log {
+      background: #080d18;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px;
+      height: 220px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .log-item { line-height: 1.35; }
+    .log-replan { color: #fca5a5; }
+    .log-arrive { color: #6ee7b7; }
+    .log-plan { color: #67e8f9; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card" style="margin-bottom: 12px;">
+      <div class="topbar">
+        <div>
+          <h2>RRT* Motion Planner — Visual Test Lab</h2>
+          <div class="muted">Collision-Free Sampling &amp; Rewiring in <code>motion_planner.py</code> &bull; Click any walkable point in Test 1 or run the 3 presets</div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <a class="btn" href="/">Back to Multiplayer Lobby</a>
+          <a class="btn" href="/collector">Meeting Collector</a>
+        </div>
+      </div>
+
+      <div class="mode-bar">
+        <button id="mode-1-btn" class="btn active-mode" type="button">Test 1: Single Bot Random Task</button>
+        <button id="mode-2-btn" class="btn" type="button">Test 2: Multi-Bot Simultaneous (5 Bots)</button>
+        <button id="mode-3-btn" class="btn" type="button">Test 3: Multi-Bot Intersect &amp; Mid-Path Replan</button>
+        <button id="mode-4-btn" class="btn" type="button">Test 4: Buddy Pair vs. Suspect</button>
+        <span style="flex:1;"></span>
+        <label class="muted">Algo:
+          <select id="rewire-select">
+            <option value="true" selected>RRT* (Rewiring ON)</option>
+            <option value="false">Plain RRT (Rewiring OFF)</option>
+          </select>
+        </label>
+        <label class="muted">Max Iter:
+          <input id="iter-range" type="range" min="150" max="800" step="50" value="400" />
+          <strong id="iter-val">400</strong>
+        </label>
+        <label class="muted" style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+          <input id="show-trees-cb" type="checkbox" checked /> Show RRT* Trees
+        </label>
+      </div>
+    </div>
+
+    <div class="layout">
+      <!-- MAP CANVAS -->
+      <div class="card">
+        <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; align-items:center;">
+          <button id="primary-action-btn" class="btn btn-primary" type="button">Pick Random Different Task</button>
+          <button id="secondary-action-btn" class="btn btn-warning" type="button">Swap Goals Mid-Path</button>
+          <button id="pause-btn" class="btn" type="button">Pause</button>
+          <span id="mode-hint" class="muted"></span>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="planner-canvas" width="1200" height="800"></canvas>
+        </div>
+      </div>
+
+      <!-- TELEMETRY & LOG -->
+      <div class="card">
+        <h3>Live Planner Telemetry</h3>
+        <div class="stat-grid">
+          <div class="stat-box">
+            <div class="stat-label">Last Plan Time</div>
+            <div id="stat-time" class="stat-val">—</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Path Cost / Nodes</div>
+            <div id="stat-cost" class="stat-val">—</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Goals Reached</div>
+            <div id="stat-arrivals" class="stat-val">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Mid-Path Replans</div>
+            <div id="stat-replans" class="stat-val">0</div>
+          </div>
+        </div>
+
+        <h3 style="margin-top:4px;">Active Bots</h3>
+        <div id="bot-list" class="bot-list"></div>
+
+        <h3>Planner &amp; Replan Event Log</h3>
+        <div id="event-log" class="event-log"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const PLAYER_COLORS = {
+      P0: "#ef4444",
+      P1: "#38bdf8",
+      P2: "#34d399",
+      P3: "#facc15",
+      P4: "#c084fc",
+    };
+    const BOT_SPEED = 145.0; // px/s visual demo speed
+    const CREW_VISION = 220.0; // engine.CREWMATE_VISION
+
+    let mapData = null;
+    let currentMode = 1;
+    let paused = false;
+    let arrivals = 0;
+    let replans = 0;
+    let simTime = 0.0;
+    let lastFrameTs = 0;
+    let bots = [];
+    let threatFlashes = []; // {x, y, r, ttl}
+    let mode4LeaderId = "P1";
+    let mode4Paired = true;
+
+    const canvas = document.getElementById("planner-canvas");
+    const ctx = canvas.getContext("2d");
+    const iterRange = document.getElementById("iter-range");
+    const iterVal = document.getElementById("iter-val");
+    const rewireSelect = document.getElementById("rewire-select");
+    const showTreesCb = document.getElementById("show-trees-cb");
+
+    iterRange.addEventListener("input", () => {
+      iterVal.textContent = iterRange.value;
+    });
+
+    function addLog(text, cls = "") {
+      const box = document.getElementById("event-log");
+      const div = document.createElement("div");
+      div.className = `log-item ${cls}`;
+      div.textContent = `[t=${simTime.toFixed(1)}s] ${text}`;
+      box.prepend(div);
+      while (box.children.length > 60) box.removeChild(box.lastChild);
+    }
+
+    function isWalkableClient(x, y, radius = 14) {
+      if (!mapData) return false;
+      for (const rect of mapData.walkable_rects) {
+        const [x1, y1, x2, y2] = rect;
+        if (x - radius >= x1 && x + radius <= x2 && y - radius >= y1 && y + radius <= y2) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function isInOpenSpace(x, y) {
+      if (!mapData) return false;
+      for (const rect of Object.values(mapData.rooms)) {
+        if (x >= rect[0] && x <= rect[2] && y >= rect[1] && y <= rect[3]) return true;
+      }
+      for (const rect of Object.values(mapData.corridors)) {
+        if (x >= rect[0] && x <= rect[2] && y >= rect[1] && y <= rect[3]) return true;
+      }
+      return false;
+    }
+
+    function hasLOS(ax, ay, bx, by, maxDist = CREW_VISION) {
+      const dist = Math.hypot(bx - ax, by - ay);
+      if (dist > maxDist) return false;
+      if (dist < 1e-6) return isInOpenSpace(ax, ay);
+      const steps = Math.max(2, Math.ceil(dist / 6.0));
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        if (!isInOpenSpace(ax + (bx - ax) * t, ay + (by - ay) * t)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function pickDifferentTask(excludeStationId) {
+      const pool = mapData.task_stations.filter((st) => st.station_id !== excludeStationId);
+      return pool[Math.floor(Math.random() * pool.length)];
+    }
+
+    function buddyOffsetGoal(gx, gy) {
+      const offsets = [[24, 0], [-24, 0], [0, 24], [0, -24]];
+      for (const [ox, oy] of offsets) {
+        if (isWalkableClient(gx + ox, gy + oy, 16)) {
+          return [gx + ox, gy + oy];
+        }
+      }
+      return [gx, gy];
+    }
+
+    function pickSafeEscapeTask(pairX, pairY, suspectX, suspectY, excludeStationId) {
+      const pool = mapData.task_stations.filter((st) => st.station_id !== excludeStationId);
+      const candidates = pool.length > 0 ? pool : mapData.task_stations;
+      const vx = suspectX - pairX;
+      const vy = suspectY - pairY;
+      const vLen = Math.hypot(vx, vy) || 1.0;
+
+      const scored = candidates.map((st) => {
+        const dSuspect = Math.hypot(st.x - suspectX, st.y - suspectY);
+        const ux = st.x - pairX;
+        const uy = st.y - pairY;
+        const uLen = Math.hypot(ux, uy) || 1.0;
+        const awayAlign = -((ux * vx + uy * vy) / (uLen * vLen)); // +1 if opposite direction from Suspect
+        const score = dSuspect + awayAlign * 220.0;
+        return { st, dSuspect, score };
+      });
+      scored.sort((a, b) => b.score - a.score);
+      const safe = scored.filter((item) => item.dSuspect >= 340.0);
+      const topPool = (safe.length >= 2 ? safe.slice(0, Math.min(3, safe.length)) : scored.slice(0, 2));
+      return topPool[Math.floor(Math.random() * topPool.length)].st;
+    }
+
+    async function planBatch(items, forceTree = true) {
+      const rewire = rewireSelect.value === "true";
+      const max_iter = parseInt(iterRange.value, 10);
+      const res = await fetch("/api/planner/plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          batch: items.map((it) => ({
+            id: it.id,
+            start: [it.start[0], it.start[1]],
+            goal: [it.goal[0], it.goal[1]],
+            threats: it.threats || [],
+            max_iter,
+            rewire,
+            seed: it.seed !== undefined ? it.seed : null,
+            force_tree: forceTree,
+          })),
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Planning failed");
+      }
+      const data = await res.json();
+      return data.results;
+    }
+
+    function applyPlanToBot(bot, planRes, isMidPath = false) {
+      if (isMidPath && bot.path && bot.path.length > 1) {
+        bot.oldPath = bot.path.slice();
+        bot.oldPathTtl = 1.8;
+      }
+      bot.path = planRes.path || [];
+      bot.wpIdx = bot.path.length > 1 ? 1 : 0;
+      bot.treeNodes = planRes.tree_nodes || [];
+      bot.treeEdges = planRes.tree_edges || [];
+      bot.visibleEdges = currentMode === 1 ? 0 : bot.treeEdges.length;
+      bot.cost = planRes.cost;
+      bot.connected = planRes.connected;
+      bot.elapsedMs = planRes.elapsed_ms;
+
+      document.getElementById("stat-time").textContent = `${planRes.elapsed_ms.toFixed(1)} ms`;
+      document.getElementById("stat-cost").textContent = `${Math.round(planRes.cost)} / ${bot.treeNodes.length}`;
+    }
+
+    async function setupMode(mode) {
+      currentMode = mode;
+      paused = false;
+      document.getElementById("pause-btn").textContent = "Pause";
+      arrivals = 0;
+      replans = 0;
+      simTime = 0;
+      threatFlashes = [];
+      document.getElementById("stat-arrivals").textContent = "0";
+      document.getElementById("stat-replans").textContent = "0";
+      document.getElementById("event-log").innerHTML = "";
+
+      [1, 2, 3, 4].forEach((m) => {
+        document.getElementById(`mode-${m}-btn`).classList.toggle("active-mode", m === mode);
+      });
+
+      const primaryBtn = document.getElementById("primary-action-btn");
+      const secBtn = document.getElementById("secondary-action-btn");
+      const hint = document.getElementById("mode-hint");
+
+      if (mode === 1) {
+        primaryBtn.textContent = "Pick Random Different Task";
+        secBtn.classList.add("hidden");
+        hint.textContent = "Click any walkable tile on the map OR press Pick Random Different Task.";
+
+        const startPt = mapData.spawn_points.P0;
+        const st = pickDifferentTask(null);
+        bots = [{
+          id: "P0",
+          color: PLAYER_COLORS.P0,
+          x: startPt[0],
+          y: startPt[1],
+          goal: [st.x, st.y],
+          goalLabel: st.station_id,
+          path: [],
+          wpIdx: 0,
+          treeNodes: [],
+          treeEdges: [],
+          visibleEdges: 0,
+          oldPath: null,
+          oldPathTtl: 0,
+          replanCd: 0,
+          planning: true,
+        }];
+        const [res] = await planBatch([{ id: "P0", start: startPt, goal: [st.x, st.y] }], true);
+        bots[0].planning = false;
+        applyPlanToBot(bots[0], res, false);
+        addLog(`P0 planned Cafeteria -> ${st.station_id} (cost=${res.cost}, ${res.tree_edges.length} tree edges)`, "log-plan");
+      } else if (mode === 2) {
+        primaryBtn.textContent = "Assign 5 New Random Tasks";
+        secBtn.classList.add("hidden");
+        hint.textContent = "All 5 bots simultaneously plan RRT* paths across rooms; upon arrival each picks a new random task.";
+
+        const shuffled = mapData.task_stations.slice().sort(() => Math.random() - 0.5);
+        const ids = ["P0", "P1", "P2", "P3", "P4"];
+        bots = ids.map((id, i) => {
+          const sp = mapData.spawn_points[id];
+          const st = shuffled[i];
+          return {
+            id,
+            color: PLAYER_COLORS[id],
+            x: sp[0],
+            y: sp[1],
+            goal: [st.x, st.y],
+            goalLabel: st.station_id,
+            path: [],
+            wpIdx: 0,
+            treeNodes: [],
+            treeEdges: [],
+            visibleEdges: 0,
+            oldPath: null,
+            oldPathTtl: 0,
+            replanCd: 0,
+            planning: true,
+          };
+        });
+        const results = await planBatch(
+          bots.map((b) => ({ id: b.id, start: [b.x, b.y], goal: b.goal })),
+          true
+        );
+        bots.forEach((b, i) => {
+          b.planning = false;
+          applyPlanToBot(b, results[i], false);
+        });
+        addLog(`Planned 5 simultaneous RRT* paths (last=${results[results.length - 1].elapsed_ms.toFixed(1)} ms)`, "log-plan");
+      } else if (mode === 3) {
+        primaryBtn.textContent = "Reset Intersect Scenario";
+        secBtn.textContent = "Swap Goals Mid-Path";
+        secBtn.classList.remove("hidden");
+        hint.textContent = "Crossing bots trigger dynamic threat-avoidance replanning when within 120px of each other.";
+
+        const configs = [
+          { id: "P0", start: [135, 190], goal: [1065, 610], label: "Electrical (from Medbay)" },
+          { id: "P1", start: [1065, 610], goal: [135, 190], label: "Medbay (from Electrical)" },
+          { id: "P2", start: [1065, 190], goal: [135, 610], label: "Reactor (from Admin)" },
+          { id: "P3", start: [135, 610], goal: [1065, 190], label: "Admin (from Reactor)" },
+        ];
+        bots = configs.map((c) => ({
+          id: c.id,
+          color: PLAYER_COLORS[c.id],
+          x: c.start[0],
+          y: c.start[1],
+          goal: c.goal,
+          goalLabel: c.label,
+          path: [],
+          wpIdx: 0,
+          treeNodes: [],
+          treeEdges: [],
+          visibleEdges: 0,
+          oldPath: null,
+          oldPathTtl: 0,
+          replanCd: 0.4,
+          planning: true,
+        }));
+        const results = await planBatch(
+          bots.map((b) => ({ id: b.id, start: [b.x, b.y], goal: b.goal })),
+          true
+        );
+        bots.forEach((b, i) => {
+          b.planning = false;
+          applyPlanToBot(b, results[i], false);
+        });
+        addLog("Launched 4 crossing bots — watch Cafeteria/Storage intersections!", "log-plan");
+      } else {
+        primaryBtn.textContent = "Reset Buddy vs. Suspect";
+        secBtn.textContent = "Send Suspect to Intercept Pair";
+        secBtn.classList.remove("hidden");
+        hint.textContent = "P1 & P2 each have their own private task; they only pair up & follow within 220px wall-occluded LOS. If separated across walls or >220px, each goes solo to its own task until they spot each other again.";
+
+        const t1 = mapData.task_stations.find((s) => s.station_id === "Admin_Swipe") || mapData.task_stations[2];
+        const t2 = mapData.task_stations.find((s) => s.station_id === "Electrical_Wires") || mapData.task_stations[8];
+        mode4LeaderId = "P1";
+        mode4Paired = true;
+        const p2FollowPt = buddyOffsetGoal(180, 190);
+        bots = [
+          {
+            id: "P1",
+            color: PLAYER_COLORS.P1,
+            roleTag: "LEADER (Own Task)",
+            isSuspect: false,
+            ownTask: t1,
+            evading: false,
+            x: 180,
+            y: 190,
+            goal: [t1.x, t1.y],
+            goalLabel: t1.station_id,
+            path: [],
+            wpIdx: 0,
+            treeNodes: [],
+            treeEdges: [],
+            visibleEdges: 0,
+            oldPath: null,
+            oldPathTtl: 0,
+            replanCd: 0.6,
+            planning: true,
+          },
+          {
+            id: "P2",
+            color: PLAYER_COLORS.P2,
+            roleTag: "ESCORT (Following P1)",
+            isSuspect: false,
+            ownTask: t2,
+            evading: false,
+            x: 215,
+            y: 215,
+            goal: p2FollowPt,
+            goalLabel: "Follow P1",
+            path: [],
+            wpIdx: 0,
+            treeNodes: [],
+            treeEdges: [],
+            visibleEdges: 0,
+            oldPath: null,
+            oldPathTtl: 0,
+            replanCd: 0.5,
+            planning: true,
+          },
+          {
+            id: "P0",
+            color: PLAYER_COLORS.P0,
+            roleTag: "SUSPECT (P=0.88)",
+            isSuspect: true,
+            x: 600,
+            y: 190,
+            goal: [990, 190],
+            goalLabel: "Patrol Admin",
+            path: [],
+            wpIdx: 0,
+            treeNodes: [],
+            treeEdges: [],
+            visibleEdges: 0,
+            oldPath: null,
+            oldPathTtl: 0,
+            replanCd: 0.5,
+            planning: true,
+          },
+        ];
+        const suspectThreat = [[600, 190, 95, 16]];
+        const results = await planBatch([
+          { id: "P1", start: [180, 190], goal: [t1.x, t1.y], threats: suspectThreat },
+          { id: "P2", start: [215, 215], goal: p2FollowPt, threats: suspectThreat },
+          { id: "P0", start: [600, 190], goal: [990, 190] },
+        ], true);
+        bots.forEach((b, i) => {
+          b.planning = false;
+          applyPlanToBot(b, results[i], false);
+        });
+        addLog(`P1 heads to ${t1.station_id}; P2 blindly escorts P1 (own task: ${t2.station_id}) while avoiding P0!`, "log-plan");
+      }
+      renderBotList();
+    }
+
+    async function handleSingleNewTarget(goalX, goalY, label) {
+      const b = bots[0];
+      if (!b) return;
+      b.goal = [goalX, goalY];
+      b.goalLabel = label;
+      b.planning = true;
+      const [res] = await planBatch([{ id: b.id, start: [b.x, b.y], goal: b.goal }], true);
+      b.planning = false;
+      applyPlanToBot(b, res, false);
+      addLog(`P0 -> ${label}: ${res.tree_edges.length} edges, cost=${res.cost}, ${res.elapsed_ms.toFixed(1)} ms`, "log-plan");
+      renderBotList();
+    }
+
+    async function triggerMidPathSwap() {
+      if (bots.length < 2) return;
+      const prevGoals = bots.map((b) => ({ goal: b.goal.slice(), label: b.goalLabel }));
+      for (let i = 0; i < bots.length; i++) {
+        const nxt = prevGoals[(i + 1) % bots.length];
+        bots[i].goal = nxt.goal;
+        bots[i].goalLabel = nxt.label;
+        bots[i].planning = true;
+      }
+      const results = await planBatch(
+        bots.map((b, i) => ({
+          id: b.id,
+          start: [b.x, b.y],
+          goal: b.goal,
+          threats: bots.filter((o, j) => j !== i).map((o) => [o.x, o.y, 75, 10]),
+        })),
+        true
+      );
+      replans += bots.length;
+      document.getElementById("stat-replans").textContent = String(replans);
+      bots.forEach((b, i) => {
+        b.planning = false;
+        b.replanCd = 1.6;
+        applyPlanToBot(b, results[i], true);
+      });
+      addLog("Swapped all bot goals mid-path & replanned!", "log-replan");
+      renderBotList();
+    }
+
+    async function sendSuspectToIntercept() {
+      const p1 = bots.find((b) => b.id === "P1");
+      const p2 = bots.find((b) => b.id === "P2");
+      const p0 = bots.find((b) => b.id === "P0");
+      if (!p1 || !p2 || !p0 || !isWalkableClient(p1.x, p1.y, 14)) return;
+      p0.goal = [p1.x, p1.y];
+      p0.goalLabel = mode4Paired ? "Intercept P1+P2" : "Intercept P1";
+      p0.planning = true;
+      p1.replanCd = Math.min(p1.replanCd, 0.25);
+      p2.replanCd = Math.min(p2.replanCd, 0.25);
+      const [res] = await planBatch([{ id: "P0", start: [p0.x, p0.y], goal: p0.goal }], true);
+      p0.planning = false;
+      applyPlanToBot(p0, res, true);
+      addLog("Sent Suspect P0 directly toward Buddy Pair!", "log-replan");
+      renderBotList();
+    }
+
+    async function handleSecondaryAction() {
+      if (currentMode === 4) {
+        await sendSuspectToIntercept();
+      } else {
+        await triggerMidPathSwap();
+      }
+    }
+
+    async function handlePrimaryAction() {
+      if (currentMode === 1) {
+        const curLabel = bots[0] ? bots[0].goalLabel : null;
+        const st = pickDifferentTask(curLabel);
+        await handleSingleNewTarget(st.x, st.y, st.station_id);
+      } else {
+        await setupMode(currentMode);
+      }
+    }
+
+    canvas.addEventListener("click", async (ev) => {
+      if (currentMode !== 1 || !mapData) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = ((ev.clientX - rect.left) / rect.width) * canvas.width;
+      const y = ((ev.clientY - rect.top) / rect.height) * canvas.height;
+      if (!isWalkableClient(x, y, 14)) {
+        addLog(`Clicked wall at (${Math.round(x)}, ${Math.round(y)}) — click inside a room or hallway`);
+        return;
+      }
+      await handleSingleNewTarget(x, y, `Custom (${Math.round(x)}, ${Math.round(y)})`);
+    });
+
+    function renderBotList() {
+      const box = document.getElementById("bot-list");
+      box.innerHTML = bots.map((b) => `
+        <div class="bot-row" style="border-left-color:${b.color};">
+          <div><strong>${b.id}</strong> ${b.roleTag ? `<span class="muted">(${b.roleTag})</span>` : ""} &rarr; ${b.goalLabel}</div>
+          <div class="muted">${b.planning ? "planning..." : `cost ${Math.round(b.cost || 0)}`}</div>
+        </div>
+      `).join("");
+    }
+
+    async function stepSimulation(dt) {
+      if (paused || !mapData || bots.length === 0) return;
+      simTime += dt;
+
+      // Update decaying threat circles & old path flashes
+      threatFlashes = threatFlashes.filter((tf) => {
+        tf.ttl -= dt;
+        return tf.ttl > 0;
+      });
+      for (const b of bots) {
+        if (b.oldPathTtl > 0) b.oldPathTtl = Math.max(0, b.oldPathTtl - dt);
+        if (b.replanCd > 0) b.replanCd = Math.max(0, b.replanCd - dt);
+
+        // Animate Test 1 RRT* tree growth quickly
+        if (b.visibleEdges < b.treeEdges.length) {
+          b.visibleEdges = Math.min(b.treeEdges.length, b.visibleEdges + Math.ceil(b.treeEdges.length * dt * 2.5));
+          continue;
+        }
+        if (b.planning || !b.path || b.path.length === 0) continue;
+
+        // Follow waypoints smoothly (Suspect slightly slower; blind Escort catches up slightly faster around corners)
+        let activeSpeed = BOT_SPEED;
+        if (currentMode === 4) {
+          if (b.isSuspect) {
+            activeSpeed = BOT_SPEED * 0.85;
+          } else if (mode4Paired && b.id !== mode4LeaderId) {
+            const ldr = bots.find((x) => x.id === mode4LeaderId);
+            if (ldr && Math.hypot(ldr.x - b.x, ldr.y - b.y) > 55.0) {
+              activeSpeed = BOT_SPEED * 1.07;
+            }
+          }
+        }
+        let distRemain = activeSpeed * dt;
+        while (distRemain > 0 && b.wpIdx < b.path.length) {
+          const wp = b.path[b.wpIdx];
+          const dx = wp[0] - b.x;
+          const dy = wp[1] - b.y;
+          const d = Math.hypot(dx, dy);
+          if (d <= distRemain) {
+            b.x = wp[0];
+            b.y = wp[1];
+            distRemain -= d;
+            b.wpIdx += 1;
+          } else {
+            b.x += (dx / d) * distRemain;
+            b.y += (dy / d) * distRemain;
+            distRemain = 0;
+          }
+        }
+
+        // Arrival check
+        if (Math.hypot(b.goal[0] - b.x, b.goal[1] - b.y) <= 10.0) {
+          if (currentMode !== 4 || (!b.isSuspect && (!mode4Paired || b.id === mode4LeaderId))) {
+            arrivals += 1;
+            document.getElementById("stat-arrivals").textContent = String(arrivals);
+          }
+          if (currentMode === 1) {
+            addLog(`${b.id} arrived at ${b.goalLabel}!`, "log-arrive");
+            b.planning = true;
+            const nxt = pickDifferentTask(b.goalLabel);
+            handleSingleNewTarget(nxt.x, nxt.y, nxt.station_id);
+          } else if (currentMode === 2) {
+            addLog(`${b.id} reached ${b.goalLabel} -> picking next random task`, "log-arrive");
+            const nxt = pickDifferentTask(b.goalLabel);
+            b.goal = [nxt.x, nxt.y];
+            b.goalLabel = nxt.station_id;
+            b.planning = true;
+            planBatch([{ id: b.id, start: [b.x, b.y], goal: b.goal }], true).then(([res]) => {
+              b.planning = false;
+              applyPlanToBot(b, res, false);
+              renderBotList();
+            });
+          } else if (currentMode === 3) {
+            // Ping-pong back across the map in Test 3 so crossings keep happening
+            addLog(`${b.id} reached ${b.goalLabel} -> reversing route`, "log-arrive");
+            b.goal = (b.id === "P0" || b.id === "P1")
+              ? (b.x < 600 ? [1065, 610] : [135, 190])
+              : (b.x < 600 ? [1065, 190] : [135, 610]);
+            b.goalLabel = `(${b.goal[0]}, ${b.goal[1]})`;
+            b.planning = true;
+            planBatch([{ id: b.id, start: [b.x, b.y], goal: b.goal }], true).then(([res]) => {
+              b.planning = false;
+              applyPlanToBot(b, res, false);
+              renderBotList();
+            });
+          } else if (currentMode === 4) {
+            const p0 = bots.find((x) => x.id === "P0");
+            const partnerId = (b.id === "P1") ? "P2" : "P1";
+            const partner = bots.find((x) => x.id === partnerId);
+            if (b.id === "P0") {
+              const roomKeys = Object.keys(mapData.room_centers).filter((rk) => {
+                const rc = mapData.room_centers[rk];
+                return Math.hypot(rc[0] - b.x, rc[1] - b.y) > 280.0;
+              });
+              const randRoom = roomKeys[Math.floor(Math.random() * roomKeys.length)] || "Cafeteria";
+              b.goal = mapData.room_centers[randRoom];
+              b.goalLabel = `Patrol ${randRoom}`;
+              b.planning = true;
+              planBatch([{ id: "P0", start: [b.x, b.y], goal: b.goal }], true).then(([res]) => {
+                b.planning = false;
+                applyPlanToBot(b, res, false);
+                renderBotList();
+              });
+            } else if (!mode4Paired) {
+              const seesP0 = p0 && hasLOS(b.x, b.y, p0.x, p0.y, CREW_VISION);
+              const th = seesP0 ? [[p0.x, p0.y, 110.0, 20.0]] : [];
+              if (b.evading) {
+                b.evading = false;
+                if (seesP0 && Math.hypot(b.ownTask.x - p0.x, b.ownTask.y - p0.y) < 160.0) {
+                  b.ownTask = pickSafeEscapeTask(b.x, b.y, p0.x, p0.y, b.ownTask.station_id);
+                }
+                b.goal = [b.ownTask.x, b.ownTask.y];
+                b.goalLabel = b.ownTask.station_id;
+                b.planning = true;
+                addLog(`[SOLO] ${b.id} broke contact -> resuming ${b.ownTask.station_id}`, "log-plan");
+                planBatch([{ id: b.id, start: [b.x, b.y], goal: b.goal, threats: th }], true).then(([r]) => {
+                  b.planning = false;
+                  applyPlanToBot(b, r, false);
+                  renderBotList();
+                });
+              } else {
+                const nxt = pickDifferentTask(b.ownTask.station_id);
+                b.ownTask = nxt;
+                b.goal = [nxt.x, nxt.y];
+                b.goalLabel = nxt.station_id;
+                b.planning = true;
+                addLog(`[SOLO] ${b.id} finished task -> heading to ${nxt.station_id}`, "log-arrive");
+                planBatch([{ id: b.id, start: [b.x, b.y], goal: b.goal, threats: th }], true).then(([r]) => {
+                  b.planning = false;
+                  applyPlanToBot(b, r, false);
+                  renderBotList();
+                });
+              }
+            } else if (b.id === mode4LeaderId && partner) {
+              const seesP0 = p0 && (hasLOS(b.x, b.y, p0.x, p0.y, CREW_VISION) || hasLOS(partner.x, partner.y, p0.x, p0.y, CREW_VISION));
+              const th = seesP0 ? [[p0.x, p0.y, 110.0, 20.0]] : [];
+              if (b.evading) {
+                // Done evading P0 -> resume own task (or pick a safer own task if visible P0 still camps it)
+                b.evading = false;
+                if (seesP0 && Math.hypot(b.ownTask.x - p0.x, b.ownTask.y - p0.y) < 160.0) {
+                  b.ownTask = pickSafeEscapeTask(b.x, b.y, p0.x, p0.y, b.ownTask.station_id);
+                }
+                b.goal = [b.ownTask.x, b.ownTask.y];
+                b.goalLabel = b.ownTask.station_id;
+                b.planning = true;
+                addLog(`[BUDDY] ${b.id} broke contact -> heading back to ${b.ownTask.station_id}`, "log-plan");
+                planBatch([{ id: b.id, start: [b.x, b.y], goal: b.goal, threats: th }], true).then(([r]) => {
+                  b.planning = false;
+                  applyPlanToBot(b, r, false);
+                  renderBotList();
+                });
+              } else {
+                // Completed own private task -> assign new own task & hand leadership to partner!
+                let nxt = pickDifferentTask(b.ownTask.station_id);
+                if (partner.ownTask && nxt.station_id === partner.ownTask.station_id) {
+                  nxt = pickDifferentTask(nxt.station_id);
+                }
+                b.ownTask = nxt;
+                mode4LeaderId = partner.id;
+                b.roleTag = `ESCORT (Following ${partner.id})`;
+                b.goal = buddyOffsetGoal(partner.x, partner.y);
+                b.goalLabel = `Follow ${partner.id}`;
+                partner.roleTag = "LEADER (Own Task)";
+                partner.evading = false;
+                partner.goal = [partner.ownTask.x, partner.ownTask.y];
+                partner.goalLabel = partner.ownTask.station_id;
+                b.planning = true;
+                partner.planning = true;
+                b.replanCd = 0.6;
+                partner.replanCd = 0.8;
+                addLog(`[SWAP] ${b.id} finished task -> now following ${partner.id} (heading to ${partner.ownTask.station_id})`, "log-arrive");
+                planBatch([
+                  { id: partner.id, start: [partner.x, partner.y], goal: partner.goal, threats: th },
+                  { id: b.id, start: [b.x, b.y], goal: b.goal, threats: th },
+                ], true).then(([rL, rF]) => {
+                  partner.planning = false;
+                  b.planning = false;
+                  applyPlanToBot(partner, rL, false);
+                  applyPlanToBot(b, rF, false);
+                  renderBotList();
+                });
+              }
+            }
+          }
+        }
+      }
+
+      // Test 3: Detect close pairwise intersections and dynamically replan midway!
+      if (currentMode === 3) {
+        const replanBatch = [];
+        for (let i = 0; i < bots.length; i++) {
+          const bi = bots[i];
+          if (bi.planning || bi.replanCd > 0) continue;
+          const threats = [];
+          let hitOther = null;
+          for (let j = 0; j < bots.length; j++) {
+            if (i === j) continue;
+            const bj = bots[j];
+            const dist = Math.hypot(bi.x - bj.x, bi.y - bj.y);
+            if (dist < 120.0) {
+              hitOther = bj.id;
+              threats.push([bj.x, bj.y, 90.0, 14.0]);
+              threatFlashes.push({ x: bj.x, y: bj.y, r: 90.0, ttl: 1.4 });
+            }
+          }
+          if (threats.length > 0 && Math.hypot(bi.goal[0] - bi.x, bi.goal[1] - bi.y) > 95.0) {
+            bi.planning = true;
+            bi.replanCd = 2.0;
+            replanBatch.push({ bot: bi, hitOther, req: { id: bi.id, start: [bi.x, bi.y], goal: bi.goal, threats } });
+          }
+        }
+        if (replanBatch.length > 0) {
+          planBatch(replanBatch.map((x) => x.req), true).then((results) => {
+            replanBatch.forEach((entry, idx) => {
+              entry.bot.planning = false;
+              applyPlanToBot(entry.bot, results[idx], true);
+              replans += 1;
+              addLog(`${entry.bot.id} intersected ${entry.hitOther} -> replanned detour (cost=${results[idx].cost})`, "log-replan");
+            });
+            document.getElementById("stat-replans").textContent = String(replans);
+            renderBotList();
+          });
+        }
+      }
+
+      // Test 4: Strict 220px wall-occluded LOS gating — zero telepathic tracking when separated or unseen
+      if (currentMode === 4) {
+        const p0 = bots.find((b) => b.id === "P0");
+        const p1 = bots.find((b) => b.id === "P1");
+        const p2 = bots.find((b) => b.id === "P2");
+        if (p0 && p1 && p2) {
+          const canSeeBuddy = hasLOS(p1.x, p1.y, p2.x, p2.y, CREW_VISION);
+
+          // Transition 1: Pair lost wall-occluded LOS -> both switch to SOLO own tasks immediately
+          if (mode4Paired && !canSeeBuddy) {
+            mode4Paired = false;
+            for (const buddy of [p1, p2]) {
+              buddy.roleTag = "SOLO (Own Task)";
+              buddy.evading = false;
+            }
+            replans += 1;
+            document.getElementById("stat-replans").textContent = String(replans);
+            addLog(`[SEPARATED] ${p1.id} & ${p2.id} lost LOS (>220px or wall) -> each going SOLO to own task`, "log-replan");
+            renderBotList();
+          }
+
+          // Transition 2: Separated buddies re-enter wall-occluded 220px LOS -> reform Pair!
+          if (!mode4Paired && canSeeBuddy) {
+            mode4Paired = true;
+            const ldr = bots.find((b) => b.id === mode4LeaderId) || p1;
+            const flw = bots.find((b) => b.id === (ldr.id === "P1" ? "P2" : "P1"));
+            ldr.roleTag = "LEADER (Own Task)";
+            if (!ldr.evading && ldr.ownTask && !ldr.planning) {
+              ldr.goal = [ldr.ownTask.x, ldr.ownTask.y];
+              ldr.goalLabel = ldr.ownTask.station_id;
+            }
+            flw.roleTag = `ESCORT (Following ${ldr.id})`;
+            flw.evading = false;
+            flw.replanCd = 0;
+            addLog(`[REUNITED] ${ldr.id} & ${flw.id} back in LOS! ${flw.id} now escorting ${ldr.id}`, "log-arrive");
+            renderBotList();
+          }
+
+          if (mode4Paired) {
+            const leader = bots.find((b) => b.id === mode4LeaderId);
+            const follower = bots.find((b) => b.id === (mode4LeaderId === "P1" ? "P2" : "P1"));
+            const followerSeesP0 = hasLOS(follower.x, follower.y, p0.x, p0.y, CREW_VISION);
+            // Opportunistic own-task check: if follower walks past its own private station safely
+            if (
+              follower.ownTask &&
+              Math.hypot(follower.x - follower.ownTask.x, follower.y - follower.ownTask.y) <= 55.0 &&
+              (!followerSeesP0 || Math.hypot(follower.x - p0.x, follower.y - p0.y) > 180.0)
+            ) {
+              arrivals += 1;
+              document.getElementById("stat-arrivals").textContent = String(arrivals);
+              const nxtOwn = pickDifferentTask(follower.ownTask.station_id);
+              addLog(`[TASK] ${follower.id} finished own task ${follower.ownTask.station_id} in passing! New task: ${nxtOwn.station_id}`, "log-arrive");
+              follower.ownTask = nxtOwn;
+            }
+
+            // Detect Suspect P0 ONLY if Leader or Follower has direct wall-occluded LOS within 185px
+            const leaderSeesThreat = hasLOS(leader.x, leader.y, p0.x, p0.y, 185.0);
+            const followerSeesThreat = hasLOS(follower.x, follower.y, p0.x, p0.y, 185.0);
+            const seesThreat = leaderSeesThreat || followerSeesThreat;
+            const goalTooClose = seesThreat && Math.hypot(leader.goal[0] - p0.x, leader.goal[1] - p0.y) < 160.0;
+
+            if ((seesThreat || goalTooClose) && !leader.planning && leader.replanCd <= 0) {
+              const th = [[p0.x, p0.y, 115.0, 22.0]];
+              threatFlashes.push({ x: p0.x, y: p0.y, r: 115.0, ttl: 1.5 });
+              const esc = pickSafeEscapeTask(leader.x, leader.y, p0.x, p0.y, leader.goalLabel);
+              leader.evading = true;
+              leader.goal = [esc.x, esc.y];
+              leader.goalLabel = `Evade -> ${esc.room}`;
+              leader.planning = true;
+              leader.replanCd = 1.5;
+
+              const batch = [{ id: leader.id, start: [leader.x, leader.y], goal: leader.goal, threats: th }];
+              const includeFollower = !follower.planning && canSeeBuddy && isWalkableClient(leader.x, leader.y, 14);
+              if (includeFollower) {
+                follower.goal = buddyOffsetGoal(leader.x, leader.y);
+                follower.goalLabel = `Follow ${leader.id}`;
+                follower.planning = true;
+                follower.replanCd = 0.55;
+                batch.push({ id: follower.id, start: [follower.x, follower.y], goal: follower.goal, threats: th });
+              }
+              planBatch(batch, true).then((results) => {
+                leader.planning = false;
+                applyPlanToBot(leader, results[0], true);
+                replans += 1;
+                if (includeFollower && results[1]) {
+                  follower.planning = false;
+                  applyPlanToBot(follower, results[1], true);
+                  replans += 1;
+                }
+                document.getElementById("stat-replans").textContent = String(replans);
+                addLog(`[EVADE] Pair spotted Suspect P0 in LOS -> ${esc.room}; ${follower.id} following blindly`, "log-replan");
+                renderBotList();
+              });
+            } else if (
+              !follower.planning &&
+              follower.replanCd <= 0 &&
+              canSeeBuddy &&
+              isWalkableClient(leader.x, leader.y, 14) &&
+              (follower.goalLabel !== `Follow ${leader.id}` ||
+               Math.hypot(leader.x - follower.goal[0], leader.y - follower.goal[1]) > 65.0 ||
+               Math.hypot(leader.x - follower.x, leader.y - follower.y) > 75.0)
+            ) {
+              // Blind live-position tracking ONLY while Leader stays within 220px wall-occluded LOS
+              const followPt = buddyOffsetGoal(leader.x, leader.y);
+              follower.goal = followPt;
+              follower.goalLabel = `Follow ${leader.id}`;
+              follower.planning = true;
+              follower.replanCd = 0.55;
+              const th = followerSeesP0 ? [[p0.x, p0.y, 110.0, 20.0]] : [];
+              planBatch([{ id: follower.id, start: [follower.x, follower.y], goal: followPt, threats: th }], true).then(([rF]) => {
+                follower.planning = false;
+                applyPlanToBot(follower, rF, false);
+                renderBotList();
+              });
+            }
+          } else {
+            // SOLO mode (!mode4Paired): each bot immediately stops following partner and goes to its own task,
+            // evading Suspect P0 independently ONLY when that bot has direct LOS to P0 within 185px.
+            for (const buddy of [p1, p2]) {
+              if (buddy.planning || !buddy.ownTask) continue;
+              const buddySeesP0 = hasLOS(buddy.x, buddy.y, p0.x, p0.y, CREW_VISION);
+              const th = buddySeesP0 ? [[p0.x, p0.y, 115.0, 22.0]] : [];
+              if (buddy.goalLabel.startsWith("Follow")) {
+                buddy.goal = [buddy.ownTask.x, buddy.ownTask.y];
+                buddy.goalLabel = buddy.ownTask.station_id;
+                buddy.planning = true;
+                buddy.replanCd = 0.5;
+                planBatch([{ id: buddy.id, start: [buddy.x, buddy.y], goal: buddy.goal, threats: th }], true).then(([res]) => {
+                  buddy.planning = false;
+                  applyPlanToBot(buddy, res, true);
+                  renderBotList();
+                });
+              } else if (buddy.replanCd <= 0 && hasLOS(buddy.x, buddy.y, p0.x, p0.y, 185.0)) {
+                threatFlashes.push({ x: p0.x, y: p0.y, r: 115.0, ttl: 1.5 });
+                const esc = pickSafeEscapeTask(buddy.x, buddy.y, p0.x, p0.y, buddy.goalLabel);
+                buddy.evading = true;
+                buddy.goal = [esc.x, esc.y];
+                buddy.goalLabel = `Solo Evade -> ${esc.room}`;
+                buddy.planning = true;
+                buddy.replanCd = 1.5;
+                planBatch([{ id: buddy.id, start: [buddy.x, buddy.y], goal: buddy.goal, threats: th }], true).then(([res]) => {
+                  buddy.planning = false;
+                  applyPlanToBot(buddy, res, true);
+                  replans += 1;
+                  document.getElementById("stat-replans").textContent = String(replans);
+                  addLog(`[SOLO EVADE] ${buddy.id} spotted Suspect P0 in LOS -> ${esc.room}`, "log-replan");
+                  renderBotList();
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    function drawMap() {
+      if (!mapData) return;
+      ctx.fillStyle = "#050912";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Corridors and rooms
+      ctx.fillStyle = "#141f34";
+      ctx.strokeStyle = "#334155";
+      ctx.lineWidth = 4;
+      for (const rect of Object.values(mapData.corridors)) {
+        const [x1, y1, x2, y2] = rect;
+        ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      }
+      for (const [name, rect] of Object.entries(mapData.rooms)) {
+        const [x1, y1, x2, y2] = rect;
+        ctx.fillStyle = "#0f192b";
+        ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.strokeStyle = "#3b5178";
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.fillStyle = "rgba(148, 163, 184, 0.45)";
+        ctx.font = "bold 20px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(name.toUpperCase(), (x1 + x2) * 0.5, y1 + 26);
+      }
+
+      // Task stations
+      for (const st of mapData.task_stations) {
+        ctx.fillStyle = "#334155";
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#64748b";
+        ctx.font = "11px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(st.station_id, st.x, st.y + 18);
+      }
+
+      // Dynamic Threat Circles (Test 3 intersections)
+      for (const tf of threatFlashes) {
+        const alpha = Math.max(0.1, tf.ttl / 1.4);
+        ctx.fillStyle = `rgba(239, 68, 68, ${(0.18 * alpha).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(248, 113, 113, ${(0.85 * alpha).toFixed(3)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(tf.x, tf.y, tf.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // RRT* Trees & Old/New Paths
+      const drawTrees = showTreesCb.checked;
+      for (const b of bots) {
+        if (drawTrees && b.treeNodes.length > 0 && b.treeEdges.length > 0) {
+          ctx.strokeStyle = b.color;
+          ctx.globalAlpha = currentMode === 1 ? 0.34 : 0.16;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          const lim = Math.min(b.visibleEdges, b.treeEdges.length);
+          for (let k = 0; k < lim; k++) {
+            const [pIdx, cIdx] = b.treeEdges[k];
+            const pn = b.treeNodes[pIdx];
+            const cn = b.treeNodes[cIdx];
+            if (!pn || !cn) continue;
+            ctx.moveTo(pn[0], pn[1]);
+            ctx.lineTo(cn[0], cn[1]);
+          }
+          ctx.stroke();
+          ctx.globalAlpha = 1.0;
+        }
+
+        // Old path before mid-path replan (dashed red)
+        if (b.oldPath && b.oldPathTtl > 0) {
+          ctx.save();
+          ctx.strokeStyle = "#f87171";
+          ctx.globalAlpha = 0.55;
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([7, 7]);
+          ctx.beginPath();
+          b.oldPath.forEach((pt, idx) => {
+            if (idx === 0) ctx.moveTo(pt[0], pt[1]);
+            else ctx.lineTo(pt[0], pt[1]);
+          });
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Active RRT* Path
+        if (b.path && b.path.length > 1) {
+          ctx.strokeStyle = b.color;
+          ctx.lineWidth = 4;
+          ctx.lineJoin = "round";
+          ctx.beginPath();
+          b.path.forEach((pt, idx) => {
+            if (idx === 0) ctx.moveTo(pt[0], pt[1]);
+            else ctx.lineTo(pt[0], pt[1]);
+          });
+          ctx.stroke();
+
+          // Goal target ring
+          const g = b.goal;
+          ctx.strokeStyle = b.color;
+          ctx.fillStyle = b.color;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(g[0], g[1], 12, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(g[0], g[1], 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Test 4 overlays: Private own-task rings + Buddy pair tether + persistent Suspect hazard ring
+      if (currentMode === 4) {
+        const p1 = bots.find((b) => b.id === "P1");
+        const p2 = bots.find((b) => b.id === "P2");
+        const p0 = bots.find((b) => b.id === "P0");
+        for (const buddy of [p1, p2]) {
+          if (!buddy) continue;
+          ctx.save();
+          ctx.strokeStyle = mode4Paired ? "rgba(52, 211, 153, 0.28)" : "rgba(148, 163, 184, 0.25)";
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 5]);
+          ctx.beginPath();
+          ctx.arc(buddy.x, buddy.y, CREW_VISION, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+          if (!buddy.ownTask) continue;
+          ctx.save();
+          ctx.strokeStyle = buddy.color;
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.arc(buddy.ownTask.x, buddy.ownTask.y, 17, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+          ctx.fillStyle = buddy.color;
+          ctx.font = "bold 11px system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(`${buddy.id} TASK`, buddy.ownTask.x, buddy.ownTask.y - 21);
+        }
+        if (mode4Paired && p1 && p2) {
+          const pd = Math.round(Math.hypot(p1.x - p2.x, p1.y - p2.y));
+          ctx.save();
+          ctx.strokeStyle = "#34d399";
+          ctx.lineWidth = 3;
+          ctx.setLineDash([6, 6]);
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.stroke();
+          ctx.restore();
+          ctx.fillStyle = "#6ee7b7";
+          ctx.font = "bold 12px system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(`PAIR (IN LOS): ${pd}px`, (p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5 - 8);
+        }
+        if (p0) {
+          ctx.fillStyle = "rgba(239, 68, 68, 0.12)";
+          ctx.strokeStyle = "rgba(248, 113, 113, 0.75)";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(p0.x, p0.y, 95, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      // Bots
+      for (const b of bots) {
+        ctx.fillStyle = b.color;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, 14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 13px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        const tag = b.isSuspect ? `${b.id} (SUSPECT)` : b.id;
+        ctx.fillText(tag, b.x, b.y - 19);
+      }
+    }
+
+    function loop(ts) {
+      if (!lastFrameTs) lastFrameTs = ts;
+      const dt = Math.min(0.05, (ts - lastFrameTs) / 1000.0);
+      lastFrameTs = ts;
+      stepSimulation(dt);
+      drawMap();
+      requestAnimationFrame(loop);
+    }
+
+    document.getElementById("mode-1-btn").addEventListener("click", () => setupMode(1));
+    document.getElementById("mode-2-btn").addEventListener("click", () => setupMode(2));
+    document.getElementById("mode-3-btn").addEventListener("click", () => setupMode(3));
+    document.getElementById("mode-4-btn").addEventListener("click", () => setupMode(4));
+    document.getElementById("primary-action-btn").addEventListener("click", handlePrimaryAction);
+    document.getElementById("secondary-action-btn").addEventListener("click", handleSecondaryAction);
+    document.getElementById("pause-btn").addEventListener("click", () => {
+      paused = !paused;
+      document.getElementById("pause-btn").textContent = paused ? "Resume" : "Pause";
+    });
+    rewireSelect.addEventListener("change", () => setupMode(currentMode));
+
+    (async () => {
+      const res = await fetch("/api/planner/map");
+      mapData = await res.json();
+      await setupMode(1);
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>

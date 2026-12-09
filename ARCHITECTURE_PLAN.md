@@ -223,7 +223,9 @@ class PathFollower:
   * `14`: `SABOTAGE_LIGHTS` (Impostor only, masked off unless `can_sabotage == True`)
 * **Decision Interval (`frame_skip`):** Default `5` ticks (`0.5s`) in `tactical_rrt` mode (`PathFollower` outputs smooth 10 Hz WASD keys across sub-ticks, breaking early on arrival, phase change, kill, or task completion).
 * **Meeting Resolution (`meeting_mode`):**
-  * `"bayes_net"` **(MVP Primary for Experiment):** Resolves Quick Chat, calls `social_bayes.AmongUsBayesNet.predict_meeting_posterior(...)` using Likelihood Weighted Sampling on the active tier (`bayes_tier` $\in \{1, 2, 3, 4\}$), updates the agent's 4-dim suspicion posterior, votes for $\arg\max_p P(\text{Imp}=p)$ if confidence $\ge \tau$ else `SKIP`, and logs per-step **voting accuracy** in `info`.
+  * `"bayes_net"` **(MVP Primary for Experiment — Two-Pass Bayes-Guided Discussion & Voting):**
+    1. **Discussion pass (before voting):** Before players vote, calls `social_bayes.AmongUsBayesNet.choose_meeting_chat(...)` (which runs Pass 1 `predict_meeting_posterior(...)` on the active `bayes_tier` $\in \{1, 2, 3, 4\}$ using only the map-phase clues collected so far, leaving chat/vouch/accusation nodes unobserved) so the agent generates structured Quick Chat directly from Bayesian inference: `ACCUSE` a witnessed killer/venter (`SAW_KILL` / `SAW_VENT`) or top high-suspicion suspect, `VOUCH` for a low-suspicion player seen in a room, or honestly `CLAIM_LOC` / `PASS`. (`env.py` will invoke `AmongUsBayesNet.choose_meeting_chat(...)` during Pass 1.)
+    2. **Voting pass (after everyone speaks):** Re-runs `social_bayes.AmongUsBayesNet.predict_meeting_posterior(...)` using Likelihood Weighted Sampling on the active `bayes_tier` with the completed meeting's chat, witness-contradiction, vouch, and accusation clues included, updates the agent's 4-dim suspicion posterior for the next round, votes for $\arg\max_p P(\text{Imp}=p)$ if confidence $\ge \tau$ else `SKIP`, and logs per-step **voting accuracy** in `info`.
   * `"heuristic"` **(Unit-test / Map-only control):** Uses built-in bot chat/voting from [engine.py](engine.py).
 * **Dense Reward Shaping (`RewardConfig` dataclass, logged in `info["reward_terms"]`):**
   * Terminal Win / Loss: `+10.0` / `-10.0`
@@ -285,10 +287,17 @@ Impostor (I) ───────┼──► SawVent ──► LogicImpossible
                     │            ┌───────┴─────────┐             [Tier E4]
                     ├──► ChatType                  │
                     │       │                      ▼
-                    └──► Isolation ──► WitnessCount ──► WitnessContradiction ──► AccusationsReceived
-                                           │
-                                           └──► VouchesReceived
+                    ├──► Isolation ──► WitnessCount ──► WitnessContradiction ──► AccusationsReceived
+                    │                      │
+                    └──────────────────────┴──────────► VouchesReceived
 ```
+
+*(12 nodes, 19 directed edges; `Impostor (I)` also connects directly to `ReportedBody`, `LogicImpossibleTravel`, `WitnessCount`, `WitnessContradiction`, `VouchesReceived`, and `AccusationsReceived` as defined by `PARENTS` in [social_bayes.py](social_bayes.py).)*
+
+* **Documented Audit Refinements (`social_bayes.py`):**
+  1. **Strictly-positive `BodyProximity` tertiles & flat `ReportedBody | None` prior:** `_fit_quantiles` filters out exact reporters (`body_proximity == 0.0`) before computing `[q33, q67]` so `Close` (`0.0 <= bp <= q33`) captures non-reporting near-body suspects instead of collapsing onto `0.0`; `ReportedBody | None` falls back to flat `default_alpha=1.0` because Emergency Meeting callers have `body_proximity = -1.0`.
+  2. **Eliminate Tier `E4` d-separation on `VouchesReceived`:** Adding `Impostor -> VouchesReceived` (Pearl, 1988; 19 edges total) with mild Dirichlet priors prevents `WitnessCount` from d-separating `VouchesReceived` from `Impostor` inside Tier `E4`.
+  3. **Unweighted deterministic logic flags (`unweighted_logic_nodes: bool = True`):** When `sample_weights` / `--human-weight` upweights human rows on behavioral/social nodes, deterministic physics/logic flags (`UNWEIGHTED_LOGIC_NODES = {"LogicImpossibleTravel", "WitnessContradiction"}`) retain unit (`1.0`) weights so occasional human Quick Chat dropdown misclicks cannot invert their CPT likelihood ratios.
 
 * **Nested Evidence Tiers (`tier` $\in \{1, 2, 3, 4\}$):**
   At inference time, nodes outside the active tier (`E1` $\subset$ `E2` $\subset$ `E3` $\subset$ `E4`) are treated as unobserved and forward-sampled naturally inside Likelihood Weighted Sampling:
@@ -361,6 +370,21 @@ class AmongUsBayesNet:
         n_samples: int = 2000,
         seed: int | None = None,
     ) -> dict[str, float]: ...
+    def choose_meeting_chat(
+        self,
+        meeting_rows: list[dict],
+        self_player: str,
+        tier: int = 4,
+        method: str = "lws",
+        n_samples: int = 2000,
+        seed: int | None = None,
+        sightings: list[dict] | None = None,
+        seen_rooms: dict[str, str] | None = None,
+        self_room: str | None = None,
+        time_window: str | None = None,
+        accuse_threshold: float = 0.45,
+        vouch_threshold: float = 0.18,
+    ) -> dict[str, Any]: ...
     def save(self, path: str) -> None: ...
     @classmethod
     def load(cls, path: str) -> "AmongUsBayesNet": ...
@@ -407,7 +431,7 @@ Directly answers the Experimental Question across **5 random training seeds per 
 
 ## 5. Model Card — What Could Go Wrong?
 
-If a game developer uses our RRT\* + A3C + Bayesian Network agents as a stand in for human players, they risk miscalibrating the game balance because our agents do not show actual human thinking, social persuasion, or error patterns. Unlike real players, who get distracted by mini games, panic during Lights Out, forget different sightings, and vote based on voice tone or social pressure, our agents follow generally near optimal collision free paths, finish tasks based on a variable timer, and perform probabilistic inference over structured Quick Chat templates (something which also varies from real games), which can overestimate human crewmate voting accuracy and task speed. In addition, A3C poses a problem where agents may discover weird rewardmaxxing strategies (such as hugging exact vision radii or camping doorway sightlines or walking on top of each agent) while missing exploits that creative human impostors use against a fixed policy baseline, and a Bayesian Network trained on a small playtest may absorb group specific habits that fail to generalize to broader desktop and mobile audiences. And so, developers should therefore use these agents only for early relative understanding of their game, never as a sole replacement for human beta testing.
+If a game developer uses our RRT\* + A2C + Bayesian Network agents as a stand in for human players, they risk miscalibrating the game balance because our agents do not show actual human thinking, social persuasion, or error patterns. Unlike real players, who get distracted by mini games, panic during Lights Out, forget different sightings, and vote based on voice tone or social pressure, our agents follow generally near optimal collision free paths, finish tasks based on a variable timer, and perform probabilistic inference over structured Quick Chat templates (something which also varies from real games), which can overestimate human crewmate voting accuracy and task speed. In addition, A2C poses a problem where agents may discover weird rewardmaxxing strategies (such as hugging exact vision radii or camping doorway sightlines or walking on top of each agent) while missing exploits that creative human impostors use against a fixed policy baseline, and a Bayesian Network trained on a small playtest may absorb group specific habits that fail to generalize to broader desktop and mobile audiences. And so, developers should therefore use these agents only for early relative understanding of their game, never as a sole replacement for human beta testing.
 
 *(Implementation note: `engine.py` models human-like mini-game timing variance via per-minigame randomized `TASK_DURATION_RANGES` and `LIGHTS_FIX_DURATION_RANGE`, while exponential sighting forgetting is deferred to Stretch Module 7, leaving perfect-memory and out-of-distribution risks as documented limitations.)*
 
@@ -421,3 +445,16 @@ If a game developer uses our RRT\* + A3C + Bayesian Network agents as a stand in
 | **M2: RL Env** | `test_env.py` | Zero partial-observability leakage (mutating off-vision players/bodies changes `obs` by `0.0`), 4-dim suspicion posterior updates cleanly after meetings, legal masks verified across all states, `tactical_rrt` mode + `bayes_tier=1..4` complete episodes cleanly, headless throughput benchmarked. |
 | **M3: A2C** | `test_a2c.py` | Masked softmax gives exact `0.0` probability on illegal actions, $n$-step return/advantage numerical unit test, Crewmate smoke training run logs finite losses & improving returns. |
 | **M4: Social Bayes** | `test_social_bayes.py` | Every MAP CPT sums to `1.0` ($\pm 10^{-12}$) and handles unseen parent states via Dirichlet priors; LWS posterior converges to exact enumeration/VE reference within tolerance as $M$ grows (including missing `NaN` nodes); progressive tiers `tier=1..4` strictly restrict active evidence nodes; zero `game_id` leakage in `GroupKFold`; `--human-only` CLI verified. |
+
+---
+
+## 7. References & Citations
+
+Full file-to-source attributions and library references are maintained in **[REFERENCES.md](REFERENCES.md)**:
+
+- **Game Environment & Geometry:** Innersloth LLC (2018), *Among Us*; Liang & Barsky (1984), "A New Concept and Method for Line Clipping", *ACM TOG* 3(1), 1–22; Cormen et al. (2009), *Introduction to Algorithms* (3rd ed.), MIT Press.
+- **Motion Planning & Control (`motion_planner.py`):** Karaman & Frazzoli (2011), "Sampling-based Algorithms for Optimal Motion Planning", *IJRR* 30(7), 846–894; LaValle (1998), *Tech Report TR 98-11*; Coulter (1992), *CMU-RI-TR-92-01* (Pure Pursuit); Ericson (2004), *Real-Time Collision Detection*.
+- **Tactical RL (`env.py`, `a2c.py`):** Mnih et al. (2016), "Asynchronous Methods for Deep Reinforcement Learning", *ICML* (A2C/A3C); Sutton & Barto (2018), *Reinforcement Learning: An Introduction* (2nd ed.); Huang & Ontañón (2022), "A Closer Look at Invalid Action Masking in Policy Gradient Algorithms", *FLAIRS-35*.
+- **Probabilistic Social Deduction (`social_bayes.py`):** Pearl (1988), *Probabilistic Reasoning in Intelligent Systems*; Koller & Friedman (2009), *Probabilistic Graphical Models* (MAP Ch. 17, LWS Ch. 12); Russell & Norvig (2020), *Artificial Intelligence: A Modern Approach* (4th ed.); Fung & Chang (1990) & Shachter & Peot (1990), *UAI 5* (Likelihood Weighting); Brier (1950); Fawcett (2006); Davis & Goadrich (2006).
+- **Model Reporting & Course Materials:** Mitchell et al. (2019), "Model Cards for Model Reporting", *ACM FAT\* 2019*; CMU 07-380 Course Lectures (Lec 4, 8, 11, 14).
+- **AI Assistance Disclosure:** AI coding assistants (Google Antigravity / Gemini) assisted with code, tests, notebooks, and documentation; every external algorithm and dependency is documented and cited above.

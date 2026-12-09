@@ -4,6 +4,9 @@ Simulates the real-time 10 Hz 2D Map Phase headless using `engine.py` until a me
 is triggered, presents one alive player's strictly partial-observability briefing, records
 genuine human Quick Chat + Vote decisions (with reaction times), and appends completed
 meeting logs to `data/fast_forward_games_log.jsonl` without touching `data/games_log.jsonl`.
+
+References:
+- Game rules inspired by Innersloth LLC (2018), *Among Us*; see REFERENCES.md.
 """
 
 from __future__ import annotations
