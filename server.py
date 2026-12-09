@@ -73,6 +73,7 @@ speaker_key: tuple[str, int, int] | None = None
 speaker_started_at: float | None = None
 ws_clients: dict[WebSocket, tuple[str, str]] = {}
 _loop_task: asyncio.Task[None] | None = None
+_logged_games_cache: tuple[str, int, int, int] = ("", -1, -1, 0)
 
 
 def set_data_dir(path: str | Path) -> None:
@@ -87,11 +88,18 @@ def get_games_log_path() -> Path:
 
 
 def count_logged_games() -> int:
+    global _logged_games_cache
     log_path = get_games_log_path()
     if not log_path.exists():
         return 0
+    st = log_path.stat()
+    key = (str(log_path), st.st_mtime_ns, st.st_size)
+    if _logged_games_cache[:3] == key:
+        return _logged_games_cache[3]
     with log_path.open("r", encoding="utf-8") as f:
-        return sum(1 for line in f if line.strip())
+        cnt = sum(1 for line in f if line.strip())
+    _logged_games_cache = (key[0], key[1], key[2], cnt)
+    return cnt
 
 
 def _is_private_lan_ip(ip: str) -> bool:
@@ -671,6 +679,42 @@ async def api_download(filename: str) -> FileResponse:
     return FileResponse(path=str(file_path), filename=filename)
 
 
+async def _apply_player_input(player: str, msg: dict[str, Any]) -> None:
+    mtype = msg.get("type")
+    if mtype == "keys":
+        held_keys[player] = {
+            "w": bool(msg.get("w", False)),
+            "a": bool(msg.get("a", False)),
+            "s": bool(msg.get("s", False)),
+            "d": bool(msg.get("d", False)),
+        }
+    elif mtype == "trigger":
+        act = str(msg.get("action", ""))
+        if act in ("interact", "kill", "vent", "sabotage"):
+            pending_triggers[player][act] = True
+    elif mtype == "task_complete" and engine is not None:
+        sid = str(msg.get("station_id", ""))
+        if engine.complete_task_station(player, sid):
+            _flush_completed_game()
+            await _broadcast_all()
+    elif mtype == "cancel_task" and engine is not None:
+        engine.cancel_task(player)
+        await _broadcast_all()
+    elif mtype == "fix_lights" and engine is not None:
+        if engine.fix_lights(player):
+            await _broadcast_all()
+
+
+@app.post("/api/input")
+async def api_input(request: Request) -> JSONResponse:
+    data = await request.json()
+    player = str(data.get("player_id", ""))
+    if player not in PLAYERS:
+        raise HTTPException(status_code=400, detail="Invalid player_id")
+    await _apply_player_input(player, data)
+    return JSONResponse({"ok": True})
+
+
 @app.websocket("/ws")
 async def ws_endpoint(websocket: WebSocket) -> None:
     player = websocket.query_params.get("player", "")
@@ -687,28 +731,8 @@ async def ws_endpoint(websocket: WebSocket) -> None:
             msg = await websocket.receive_json()
             mtype = msg.get("type")
 
-            if mtype == "keys":
-                held_keys[player] = {
-                    "w": bool(msg.get("w", False)),
-                    "a": bool(msg.get("a", False)),
-                    "s": bool(msg.get("s", False)),
-                    "d": bool(msg.get("d", False)),
-                }
-            elif mtype == "trigger":
-                act = str(msg.get("action", ""))
-                if act in ("interact", "kill", "vent", "sabotage"):
-                    pending_triggers[player][act] = True
-            elif mtype == "task_complete" and engine is not None:
-                sid = str(msg.get("station_id", ""))
-                if engine.complete_task_station(player, sid):
-                    _flush_completed_game()
-                    await _broadcast_all()
-            elif mtype == "cancel_task" and engine is not None:
-                engine.cancel_task(player)
-                await _broadcast_all()
-            elif mtype == "fix_lights" and engine is not None:
-                if engine.fix_lights(player):
-                    await _broadcast_all()
+            if mtype in ("keys", "trigger", "task_complete", "cancel_task", "fix_lights"):
+                await _apply_player_input(player, msg)
             elif mtype == "chat" and engine is not None:
                 try:
                     engine.submit_chat(
@@ -742,7 +766,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
 
 
 class _LocalhostBannerFilter(logging.Filter):
-    """Show `http://localhost:PORT` instead of invalid `http://0.0.0.0:PORT` in Uvicorn logs."""
+    """Show `http://127.0.0.1:PORT` instead of invalid `http://0.0.0.0:PORT` in Uvicorn logs."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if (
@@ -751,7 +775,7 @@ class _LocalhostBannerFilter(logging.Filter):
             and record.args[1] == "0.0.0.0"
             and "Uvicorn running on" in str(record.msg)
         ):
-            record.args = (record.args[0], "localhost", record.args[2])
+            record.args = (record.args[0], "127.0.0.1", record.args[2])
         return True
 
 
@@ -760,8 +784,8 @@ if __name__ == "__main__":
     lan_ip = get_local_ip()
     print("=" * 64)
     print("  Mini-Among Us 2D Real-Time Server (10 Hz + WebSockets)")
-    print(f"  Local URL : http://localhost:{SERVER_PORT}")
-    print(f"  Collector : http://localhost:{SERVER_PORT}/collector")
+    print(f"  Local URL : http://127.0.0.1:{SERVER_PORT}")
+    print(f"  Collector : http://127.0.0.1:{SERVER_PORT}/collector")
     print(f"  LAN URL   : http://{lan_ip}:{SERVER_PORT}")
     print(f"  LAN Coll. : http://{lan_ip}:{SERVER_PORT}/collector")
     print(f"  Log file  : {get_games_log_path()}")

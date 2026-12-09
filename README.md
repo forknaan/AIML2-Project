@@ -39,10 +39,10 @@ python test_collector.py
 ```bash
 python server.py
 ```
-Open the printed LAN URL (`http://<your-local-ip>:3000`, or `http://localhost:3000` on the host machine) on teammates' laptops or phones, claim slots `P0`–`P4` (empty slots can be filled with 2D bots), and click **Start Real-Time Game**.
+Open the printed LAN URL (`http://<your-local-ip>:3000`, or `http://127.0.0.1:3000` on the host machine) on teammates' laptops or phones, claim slots `P0`–`P4` (empty slots can be filled with 2D bots), and click **Start Real-Time Game**.
 
 ### 4. Rapid Human Data Collection (Fast-Forward Meeting Collector)
-Start the server (`python server.py`) and open **http://localhost:3000/collector** (or `http://<your-local-ip>:3000/collector`, or click **Fast-Forward Meeting Collector** in the lobby):
+Start the server (`python server.py`) and open **http://127.0.0.1:3000/collector** (or `http://<your-local-ip>:3000/collector`, or click **Fast-Forward Meeting Collector** in the lobby):
 1. Enter your **Name Tag**, choose Role (`Auto 35% Imp / 65% Crew` | `Crewmate` | `Impostor`) and Scenario mode (`Balanced` surfaces more vents and `E1`–`E4` cues), then click **Start Collecting Now**.
 2. Review your partial-observability minimap trail and `E1`–`E4` evidence cards, submit **1 Quick Chat statement** + **1 Vote** (reaction times are recorded automatically), and press `Enter` for the next scenario.
 3. Click **Export Collector CSVs** to generate `data/fast_forward_meeting_features.csv` and `data/human_meeting_features_combined.csv` (`is_human == 1` rows across both full games and fast-forward meetings, keeping `data/games_log.jsonl` untouched).

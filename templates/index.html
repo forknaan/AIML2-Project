@@ -1036,6 +1036,14 @@
           ws.send(JSON.stringify(payload));
           return true;
         }
+        if (myPlayerId && payload && payload.type !== "ping") {
+          fetch("/api/input", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...payload, player_id: myPlayerId }),
+          }).catch(() => {});
+          return true;
+        }
         return false;
       }
 
@@ -1060,8 +1068,14 @@
         sendKeysIfChanged();
       }
 
+      let wsConnectWatchdog = null;
+
       function disconnectWs() {
         wsConnectedFor = null;
+        if (wsConnectWatchdog) {
+          clearTimeout(wsConnectWatchdog);
+          wsConnectWatchdog = null;
+        }
         if (reconnectTimer) {
           clearTimeout(reconnectTimer);
           reconnectTimer = null;
@@ -1085,16 +1099,31 @@
         disconnectWs();
         wsConnectedFor = myPlayerId;
         const proto = window.location.protocol === "https:" ? "wss" : "ws";
-        const url = `${proto}://${window.location.host}/ws?player=${encodeURIComponent(myPlayerId)}&token=${encodeURIComponent(clientToken)}`;
-        ws = new WebSocket(url);
+        // Bypass Windows IPv6 [::1] timeout when opened via `localhost` against IPv4 `0.0.0.0` Uvicorn
+        const wsHost = window.location.hostname === "localhost"
+          ? `127.0.0.1${window.location.port ? ":" + window.location.port : ""}`
+          : window.location.host;
+        const url = `${proto}://${wsHost}/ws?player=${encodeURIComponent(myPlayerId)}&token=${encodeURIComponent(clientToken)}`;
+        const sock = new WebSocket(url);
+        ws = sock;
 
-        ws.onopen = () => {
+        wsConnectWatchdog = setTimeout(() => {
+          if (ws === sock && sock.readyState === WebSocket.CONNECTING) {
+            try { sock.close(); } catch (_) {}
+          }
+        }, 2000);
+
+        sock.onopen = () => {
+          if (wsConnectWatchdog) {
+            clearTimeout(wsConnectWatchdog);
+            wsConnectWatchdog = null;
+          }
           el("ws-status-pill").textContent = `WS: Connected (${myPlayerId})`;
           el("ws-status-pill").className = "badge badge-alive";
           sendKeysIfChanged(true);
         };
 
-        ws.onmessage = (evt) => {
+        sock.onmessage = (evt) => {
           try {
             const msg = JSON.parse(evt.data);
             if (msg.error) {
@@ -1108,10 +1137,14 @@
           } catch (_) {}
         };
 
-        ws.onclose = () => {
+        sock.onclose = () => {
+          if (wsConnectWatchdog) {
+            clearTimeout(wsConnectWatchdog);
+            wsConnectWatchdog = null;
+          }
           el("ws-status-pill").textContent = "WS: Reconnecting...";
           el("ws-status-pill").className = "badge badge-bot";
-          ws = null;
+          if (ws === sock) ws = null;
           if (myPlayerId && !reconnectTimer) {
             reconnectTimer = setTimeout(() => {
               reconnectTimer = null;
@@ -1956,6 +1989,7 @@
 
       function renderGame(obs) {
         latestState = obs;
+        connectWsIfNeeded();
         el("lobby-view").classList.add("hidden");
         el("game-view").classList.remove("hidden");
 
@@ -2391,13 +2425,12 @@
                   fogCtx.lineTo(poly[i][0], poly[i][1]);
                 }
                 fogCtx.closePath();
-                fogCtx.clip();
 
                 const grad = fogCtx.createRadialGradient(mePos.x, mePos.y, vr * 0.65, mePos.x, mePos.y, vr);
                 grad.addColorStop(0, "rgba(0,0,0,1)");
                 grad.addColorStop(1, "rgba(0,0,0,0)");
                 fogCtx.fillStyle = grad;
-                fogCtx.fillRect(mePos.x - vr - 5, mePos.y - vr - 5, vr * 2 + 10, vr * 2 + 10);
+                fogCtx.fill();
                 fogCtx.restore();
               }
             }
@@ -2690,7 +2723,12 @@
         await refreshLobbyOrState();
       });
 
+      let pollInFlight = false;
+      let lastLobbyPollMs = 0;
+
       async function refreshLobbyOrState() {
+        if (pollInFlight) return;
+        pollInFlight = true;
         try {
           if (myPlayerId) {
             const res = await fetch(`/api/state?player=${encodeURIComponent(myPlayerId)}&token=${encodeURIComponent(clientToken)}`);
@@ -2702,14 +2740,24 @@
             const lobby = await res.json();
             renderLobby(lobby);
           }
-        } catch (_) {}
+        } catch (_) {
+        } finally {
+          pollInFlight = false;
+        }
       }
 
       setInterval(() => {
-        if (!latestState || latestState.in_lobby || !ws || ws.readyState !== WebSocket.OPEN) {
+        const wsOpen = ws && ws.readyState === WebSocket.OPEN;
+        if (wsOpen && latestState && !latestState.in_lobby) return;
+        const now = performance.now();
+        const inActiveGame = latestState && !latestState.in_lobby;
+        if (inActiveGame && !wsOpen) {
+          refreshLobbyOrState();
+        } else if (now - lastLobbyPollMs >= 1000) {
+          lastLobbyPollMs = now;
           refreshLobbyOrState();
         }
-      }, 1000);
+      }, 100);
 
       refreshLobbyOrState();
       requestAnimationFrame(drawCanvasFrame);
