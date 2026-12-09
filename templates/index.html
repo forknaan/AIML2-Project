@@ -1424,6 +1424,9 @@
           : "Claim a player slot P0–P4 to play";
 
         const grid = el("slots-grid");
+        const slotsKey = JSON.stringify([myPlayerId, Boolean(lobby.fill_bots), lobby.slots]);
+        if (grid.dataset.renderKey === slotsKey) return;
+        grid.dataset.renderKey = slotsKey;
         grid.innerHTML = "";
         PLAYERS.forEach((pid) => {
           const s = lobby.slots[pid];
@@ -2668,21 +2671,24 @@
         }
       });
 
-      async function handleExport(msgEl) {
+      async function handleExport(btnEl, msgEl) {
+        if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Exporting..."; }
         try {
           const res = await postJson("/api/export", {});
           const msg = `Exported ${res.trajectory_rows} trajectory rows & ${res.meeting_rows} meeting rows from ${res.games_logged_count} game(s).`;
           if (msgEl) msgEl.textContent = msg;
           else showLobbyFeedback(msg, true);
-          await refreshLobbyOrState();
+          if (!latestState || latestState.in_lobby) await refreshLobbyOrState();
         } catch (err) {
           if (msgEl) msgEl.textContent = err.message;
           else showLobbyFeedback(err.message);
+        } finally {
+          if (btnEl) { btnEl.disabled = false; btnEl.textContent = "Export CSVs"; }
         }
       }
 
-      el("export-csv-btn").addEventListener("click", () => handleExport(null));
-      el("gameover-export-btn").addEventListener("click", () => handleExport(el("gameover-export-msg")));
+      el("export-csv-btn").addEventListener("click", (e) => handleExport(e.currentTarget, null));
+      el("gameover-export-btn").addEventListener("click", (e) => handleExport(e.currentTarget, el("gameover-export-msg")));
 
       ["chat-type-select", "chat-target-select", "chat-room-select", "chat-window-select", "chat-reason-select"].forEach((id) => {
         el(id).addEventListener("change", updateChatPreview);
@@ -2735,6 +2741,7 @@
       el("play-again-btn").addEventListener("click", async () => {
         el("gameover-export-msg").textContent = "";
         await postJson("/api/game/start", {});
+        await refreshLobbyOrState();
       });
 
       el("back-lobby-btn").addEventListener("click", async () => {
@@ -2768,10 +2775,10 @@
 
       setInterval(() => {
         const wsOpen = ws && ws.readyState === WebSocket.OPEN;
-        if (wsOpen && latestState && !latestState.in_lobby) return;
+        const inGame = latestState && !latestState.in_lobby;
+        if (inGame && (wsOpen || latestState.phase === "GAME_OVER")) return;
         const now = performance.now();
-        const inActiveGame = latestState && !latestState.in_lobby;
-        if (inActiveGame && !wsOpen) {
+        if (inGame && latestState.phase === "MAP") {
           refreshLobbyOrState();
         } else if (now - lastLobbyPollMs >= 1000) {
           lastLobbyPollMs = now;
