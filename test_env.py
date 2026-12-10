@@ -134,6 +134,17 @@ def test_action_masks_crewmate_and_impostor() -> None:
     m_lights = env_c.get_action_mask()
     assert bool(m_lights[2])
 
+    # While channeling a task, pointless room patrols & emergency button are masked off
+    me_c = env_c.agent_id
+    other_c = next(p for p in PLAYERS if p != me_c)
+    env_c.engine.is_doing_task[me_c] = True
+    env_c.engine.positions[other_c] = env_c.engine.positions[me_c]
+    m_doing = env_c.get_action_mask()
+    assert bool(m_doing[0]) and bool(m_doing[1]) and bool(m_doing[10])
+    assert not bool(m_doing[4]) and not bool(np.any(m_doing[5:10]))
+    env_c.engine.is_doing_task[me_c] = False
+    m_lights = env_c.get_action_mask()
+
     illegal = int(np.where(~m_lights)[0][0])
     raised = False
     try:

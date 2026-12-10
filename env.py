@@ -400,14 +400,8 @@ class _PlayerObsTracker:
                 pm["last_vx"] = 0.0
                 pm["last_vy"] = 0.0
                 pm["is_doing_task"] = False
-                if pm["ch_active"]:
-                    if (
-                        (t_now - pm["ch_start_t"]) >= 1.5
-                        and (bar_now - pm["ch_bar_start"]) <= 0
-                        and not obs["visible_bodies"]
-                    ):
-                        pm["task_bar_discrepancy"] = 1
-                    pm["ch_active"] = False
+                # Leaving line of sight cancels observation without penalizing unfinished tasks
+                pm["ch_active"] = False
 
         self.prev_task_bar = bar_now
 
@@ -521,13 +515,15 @@ class _PlayerObsTracker:
             saw_vent = 1 if (pm["saw_vent"] or saw_vent_chat) else 0
 
             chat_entry = chat_by_player.get(pid)
+            imp_travel: int | None
+            wit_contra: int | None
             if chat_entry is not None:
                 chat_type: str | None = str(chat_entry["type"])
                 imp_travel, wit_contra = self.check_logic_flags(pid, chat_entry, meeting)
             else:
                 chat_type = None
-                imp_travel = 0
-                wit_contra = 0
+                imp_travel = None
+                wit_contra = None
 
             if pm["seen_ticks"] > 0:
                 time_alone: float | None = round(pm["alone_ticks"] / pm["seen_ticks"], 6)
@@ -566,7 +562,7 @@ class _PlayerObsTracker:
                     "logic_impossible_travel": imp_travel,
                     "time_alone_ratio": time_alone,
                     "unique_witnesses_count": wit_count,
-                    "logic_witness_contradiction": wit_contra if chat_entry is not None else None,
+                    "logic_witness_contradiction": wit_contra,
                     "vouches_received": vouches,
                     "accusations_received": accusations,
                 }
@@ -938,6 +934,16 @@ class MiniAmongUsEnv:
             return mask
 
         is_imp = obs["my_role"] == "IMPOSTOR"
+        if not is_imp and obs["is_doing_task"]:
+            # Focus during active 5s task channeling: keep finishing or abort for real threats
+            mask[0] = True
+            mask[1] = True
+            mask[2] = bool(obs["lights_out"])
+            mask[3] = bool(obs["visible_bodies"])
+            mask[10] = len(obs["visible_players"]) > 0
+            mask[11] = bool(obs["can_report"])
+            return mask
+
         mask[0] = True  # HOLD_IDLE
         mask[1] = bool(is_imp or len(obs["incomplete_tasks"]) > 0)
         mask[2] = bool(obs["lights_out"])

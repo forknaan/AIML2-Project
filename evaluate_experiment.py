@@ -256,6 +256,7 @@ def run_tier_sweep(
         vot_m, vot_s = _mean_std_valid([r["voting_accuracy"] for r in t_rows])
         t1_m, t1_s = _mean_std_valid([r["top1_meeting_acc"] for r in t_rows])
         ret_m, ret_s = _mean_std_valid([r["mean_return"] for r in t_rows])
+        tasks_m, _ = _mean_std_valid([r["mean_tasks_completed"] for r in t_rows])
         st_m, _ = _mean_std_valid([r["steps_to_target_winrate"] for r in t_rows])
         ep_m, _ = _mean_std_valid([r["episodes_to_target_winrate"] for r in t_rows])
         tier_summary.append(
@@ -269,6 +270,7 @@ def run_tier_sweep(
                 "voting_acc_std": vot_s,
                 "top1_meet_mean": t1_m,
                 "top1_meet_std": t1_s,
+                "mean_tasks_done": tasks_m,
                 "mean_return": ret_m,
                 "return_std": ret_s,
                 "steps_to_40pct_win": st_m,

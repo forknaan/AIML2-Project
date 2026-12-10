@@ -205,7 +205,7 @@ class PathFollower:
 * **Round Evidence Buffer (Feeds Tiers `E1`–`E4`):**
   During each round in `MAP` phase, `env.py` records strictly observable per-player events from `get_observation(pid)`:
   * Last-seen proximity to discovered body / caller (`E1`)
-  * Task-bar discrepancy (`is_doing_task` observed while `tasks_completed_total` fails to increment) (`E2`)
+  * Task-bar discrepancy (`is_doing_task` completion/drop observed inside vision while `tasks_completed_total` fails to increment; leaving line-of-sight cancels observation without flagging innocent teammates) (`E2`)
   * Vent sighting (`SAW_VENT`) & location claim travel check (`E3`)
   * Visible witnesses, isolation ratio, room transitions, Quick Chat, vouches/accusations (`E4`)
   At meeting time, the collected round evidence is passed to `AmongUsBayesNet.predict_meeting_posterior(..., tier=self.bayes_tier)`.
@@ -221,7 +221,7 @@ class PathFollower:
   * `12`: `KILL` (Impostor only, masked off unless `can_kill_target is not None`)
   * `13`: `VENT` (Impostor only, masked off unless `can_vent == True`)
   * `14`: `SABOTAGE_LIGHTS` (Impostor only, masked off unless `can_sabotage == True`)
-* **Decision Interval (`frame_skip`):** Default `5` ticks (`0.5s`) in `tactical_rrt` mode (`PathFollower` outputs smooth 10 Hz WASD keys across sub-ticks, breaking early on arrival, phase change, kill, or task completion).
+  * **Decision Interval (`frame_skip`):** Default `5` ticks (`0.5s`) in `tactical_rrt` mode (`PathFollower` outputs smooth 10 Hz WASD keys across sub-ticks, breaking early on arrival, phase change, kill, or task completion). While a Crewmate has `is_doing_task=True`, `get_action_mask` also focuses exploration on finishing the task (`HOLD_IDLE` / `GO_NEAREST_TASK`) or aborting for emergencies (`lights_out`, `visible_bodies`, `visible_players`).
 * **Meeting Resolution (`meeting_mode`):**
   * `"bayes_net"` **(MVP Primary for Experiment — Two-Pass Bayes-Guided Discussion & Voting, `teammates_use_bayes=True`):**
     1. **Discussion pass (before voting):** Before players vote, calls `social_bayes.AmongUsBayesNet.choose_meeting_chat(...)` (which runs Pass 1 `predict_meeting_posterior(...)` on the active `bayes_tier` $\in \{1, 2, 3, 4\}$ using only the map-phase clues collected so far, leaving chat/vouch/accusation nodes unobserved) so the agent generates structured Quick Chat directly from Bayesian inference: `ACCUSE` a witnessed killer/venter (`SAW_KILL` / `SAW_VENT`) or top high-suspicion suspect, `VOUCH` for a low-suspicion player seen in a room, or honestly `CLAIM_LOC` / `PASS`. When `teammates_use_bayes=True`, each alive Crewmate teammate maintains an isolated per-player partial-observability tracker and uses the same active-tier Bayesian chat & vote pipeline (isolated from `obs(112)`) so cooperative team voting reflects `E1`–`E4` evidence rather than `choose_bot_vote` random skipping.
@@ -247,10 +247,10 @@ $$
 \tilde{z}_{t,a} = \begin{cases} z_{t,a} & m_{t,a} = 1 \\ -10^9 & m_{t,a} = 0 \end{cases}, \qquad \pi_\theta(a \mid o_t) = \text{softmax}(\tilde{z}_t)_a
 $$
 
-* **Single-Process Rollout Loop (rollout horizon $t_{\max} = 20$, standard `torch.optim.Adam`):**
+* **Single-Process Rollout Loop (rollout horizon $t_{\max} = 20$, standard `torch.optim.Adam`, `lr = 1e-3` with per-rollout advantage normalization):**
   1. Roll out $n \le t_{\max}$ steps storing $(o_k, a_k, m_k, r_k, \log\pi(a_k|o_k), H_k, V(o_k))$.
   2. Bootstrap $R_n = 0$ if terminal else $V_\phi(o_n).\text{detach}()$.
-  3. Backward $n$-step return & advantage for $k = n-1, \dots, 0$:
+  3. Backward $n$-step return & advantage for $k = n-1, \dots, 0$ (standardized per rollout when $n > 1$):
 
 $$
 R_k = r_k + \gamma R_{k+1}, \qquad A_k = R_k - V_\phi(o_k)

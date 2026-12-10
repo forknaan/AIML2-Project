@@ -47,7 +47,7 @@ class A2CConfig:
     num_actions: int = NUM_ACTIONS
     hidden_dim: int = 128
     gamma: float = 0.99
-    lr: float = 3e-4
+    lr: float = 1e-3
     rollout_steps: int = 20
     value_coef: float = 0.5
     entropy_coef_start: float = 0.02
@@ -288,7 +288,10 @@ def train_a2c(
                 rewards_buf, values_t, bootstrap_val, gamma=cfg.gamma
             )
 
-            policy_loss = -(log_probs_t * advantages_t.detach()).mean()
+            adv_det = advantages_t.detach()
+            if adv_det.numel() > 1:
+                adv_det = (adv_det - adv_det.mean()) / (adv_det.std(unbiased=False) + 1e-8)
+            policy_loss = -(log_probs_t * adv_det).mean()
             value_loss = 0.5 * cfg.value_coef * F.mse_loss(values_t, returns_t)
             entropy_loss = -entropy_coef * entropies_t.mean()
             total_loss = policy_loss + value_loss + entropy_loss
