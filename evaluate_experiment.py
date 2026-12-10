@@ -353,15 +353,47 @@ def simulate_replay_game(
         }
 
     frames: list[dict[str, Any]] = [_capture_frame("START")]
+    current_label = "START"
+    tick_count = 0
+    orig_step = env.engine.step
+
+    def _wrapped_step(inputs: dict[str, dict[str, bool]], dt: float = 0.1) -> Any:
+        nonlocal tick_count
+        res = orig_step(inputs, dt=dt)
+        tick_count += 1
+        if tick_count % 2 == 0 or env.engine.phase != "MAP":
+            lbl = (
+                current_label
+                if env.agent_id in env.engine.alive_set
+                else "SPECTATING (ELIMINATED)"
+            )
+            fr = _capture_frame(lbl)
+            if fr["t"] != frames[-1]["t"] or fr["phase"] != frames[-1]["phase"]:
+                frames.append(fr)
+        return res
+
     done = False
     ep_return = 0.0
     steps = 0
-    while not done and steps < 1200:
-        action, _, _, _ = net.act(obs, info["action_mask"], greedy=greedy)
-        obs, rew, done, info = env.step(action)
-        ep_return += float(rew)
-        steps += 1
-        frames.append(_capture_frame(ACTION_NAMES[action]))
+    env.engine.step = _wrapped_step  # type: ignore[method-assign]
+    try:
+        while not done and steps < 1200:
+            action, _, _, _ = net.act(obs, info["action_mask"], greedy=greedy)
+            current_label = ACTION_NAMES[action]
+            obs, rew, done, info = env.step(action)
+            ep_return += float(rew)
+            steps += 1
+    finally:
+        env.engine.step = orig_step  # type: ignore[method-assign]
+
+    final_lbl = (
+        current_label
+        if env.agent_id in env.engine.alive_set
+        else "SPECTATING (ELIMINATED)"
+    )
+    final_fr = _capture_frame(final_lbl)
+    if final_fr["t"] != frames[-1]["t"] or final_fr["phase"] != frames[-1]["phase"]:
+        frames.append(final_fr)
 
     # Merge full meeting chat/vote logs with Bayesian posterior records
     env_m_by_id = {int(m["meeting_id"]): m for m in info.get("meetings", [])}
@@ -569,7 +601,7 @@ def render_replay_html(replay: dict[str, Any], autoplay: bool = True) -> str:
 
   function setPlayState(val) {{
     playing = val;
-    playBtn.textContent = playing ? "Pause" : "Play";
+    playBtn.textContent = playing ? "Pause" : (playhead >= frames.length - 1 ? "Play Again" : "Play");
   }}
   setPlayState(playing);
 
@@ -586,6 +618,8 @@ def render_replay_html(replay: dict[str, Any], autoplay: bool = True) -> str:
       shownMeetings.clear();
       activeMeetingOverlay = null;
       meetingHold = 0.0;
+      lastHudBucket = -1;
+      scrub.value = "0";
     }}
     setPlayState(!playing);
   }});
@@ -595,6 +629,7 @@ def render_replay_html(replay: dict[str, Any], autoplay: bool = True) -> str:
     meetingHold = 0.0;
     activeMeetingOverlay = null;
     shownMeetings.clear();
+    lastHudBucket = -1;
     scrub.value = "0";
     setPlayState(true);
   }});
@@ -607,6 +642,7 @@ def render_replay_html(replay: dict[str, Any], autoplay: bool = True) -> str:
     activeMeetingOverlay = nextEv.m;
     meetingHold = 2.6;
     shownMeetings.add(nextEv.idx);
+    lastHudBucket = nextEv.fi;
     updateHud(frames[nextEv.fi]);
   }});
 
@@ -618,7 +654,18 @@ def render_replay_html(replay: dict[str, Any], autoplay: bool = True) -> str:
     for (const ev of meetingEvents) {{
       if (ev.fi <= playhead + 0.5) shownMeetings.add(ev.idx);
     }}
-    updateHud(frames[Math.min(frames.length - 1, Math.round(playhead))]);
+    const idxNow = Math.min(frames.length - 1, Math.round(playhead));
+    lastHudBucket = idxNow;
+    updateHud(frames[idxNow]);
+    setPlayState(playing);
+  }});
+
+  canvas.addEventListener("click", () => {{
+    if (activeMeetingOverlay) {{
+      meetingHold = 0.0;
+      activeMeetingOverlay = null;
+      if (playhead >= frames.length - 1) setPlayState(false);
+    }}
   }});
 
   function drawCrewmate(x, y, color, opts) {{
@@ -779,7 +826,7 @@ def render_replay_html(replay: dict[str, Any], autoplay: bool = True) -> str:
           <div style="font-size:11.5px;font-weight:700;color:#fbbf24;">M#${{m.meeting_id}} @ ${{m.t_called.toFixed(1)}}s &middot; ${{esc(m.caller)}} (${{esc(trig)}})</div>`;
         for (const ln of (m.chat_lines || [])) {{
           const tag = (ln.is_rl_agent ? " [YOU]" : "") + (reveal && ln.player === R.impostor_id ? " [IMP]" : "");
-          mh += `<div class="${{uid}}_chat"><b style="color:${{W.colors[ln.player] || '#e2e8f0'}};">${{ln.player}}${{esc(tag)}}:</b> "${{esc(ln.text)}}"</div>`;
+          mh += `<div class="{uid}_chat"><b style="color:${{W.colors[ln.player] || '#e2e8f0'}};">${{ln.player}}${{esc(tag)}}:</b> "${{esc(ln.text)}}"</div>`;
         }}
         const votes = Object.entries(m.votes || {{}}).sort().map(([v, tg]) => `${{v}}->${{tg}}`).join(", ");
         const ej = m.ejected ? `${{m.ejected}} (${{m.ejected_role}})` : "Nobody (Skip/Tie)";
@@ -969,6 +1016,9 @@ def render_replay_html(replay: dict[str, Any], autoplay: bool = True) -> str:
         if (meetingHold <= 0) {{
           meetingHold = 0;
           activeMeetingOverlay = null;
+          if (playhead >= frames.length - 1) {{
+            setPlayState(false);
+          }}
         }}
       }} else {{
         const prevP = playhead;
@@ -979,11 +1029,13 @@ def render_replay_html(replay: dict[str, Any], autoplay: bool = True) -> str:
             activeMeetingOverlay = ev.m;
             meetingHold = 2.4;
             shownMeetings.add(ev.idx);
+            lastHudBucket = ev.fi;
+            updateHud(frames[ev.fi]);
             break;
           }}
         }}
         scrub.value = String(playhead);
-        if (playhead >= frames.length - 1) {{
+        if (playhead >= frames.length - 1 && meetingHold <= 0) {{
           setPlayState(false);
         }}
       }}
