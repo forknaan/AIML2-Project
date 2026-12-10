@@ -25,10 +25,11 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 
-from a2c import A2CConfig, evaluate_policy, train_a2c
-from env import MiniAmongUsEnv
-from social_bayes import AmongUsBayesNet, _parse_binary, load_meeting_csv
+from a2c import A2CConfig, ActorCriticNet, evaluate_policy, load_checkpoint, train_a2c
+from env import ACTION_NAMES, MiniAmongUsEnv
+from social_bayes import AmongUsBayesNet, _parse_binary, format_quick_chat, load_meeting_csv
 
 SWEEP_PRESETS: dict[str, dict[str, Any]] = {
     "quick": {"n_episodes": 30, "seeds": (0, 1), "eval_episodes": 15},
@@ -281,6 +282,121 @@ def run_tier_sweep(
         "all_episodes": all_episodes,
         "eval_rows": eval_rows,
         "tier_summary": tier_summary,
+    }
+
+
+def simulate_replay_game(
+    bayes_tier: int = 4,
+    checkpoint_path: str | Path | None = None,
+    bayes_model_path: str | Path | None = None,
+    bayes_n_samples: int = 600,
+    seed: int = 42,
+    greedy: bool = False,
+) -> dict[str, Any]:
+    """Run one complete simulated game and return 5 Hz map frames + meeting transcripts."""
+    shared_bayes = _load_shared_bayes_net(bayes_model_path)
+    env = MiniAmongUsEnv(
+        role_mode="crewmate",
+        bayes_tier=bayes_tier,
+        meeting_mode="bayes_net",
+        bayes_net=shared_bayes,
+        bayes_n_samples=bayes_n_samples,
+        frame_skip=2,
+        rrt_max_iter=150,
+        seed=seed,
+    )
+    if checkpoint_path is not None and Path(checkpoint_path).exists():
+        net, _ = load_checkpoint(checkpoint_path, device="cpu")
+        policy_source = f"Trained A2C ({Path(checkpoint_path).name})"
+    else:
+        torch.manual_seed(seed)
+        net = ActorCriticNet()
+        policy_source = "Untrained Baseline Policy"
+    net.eval()
+
+    obs, info = env.reset(seed=seed)
+
+    def _capture_frame(action_label: str) -> dict[str, Any]:
+        eng = env.engine
+        alive_list = eng.alive_players()
+        return {
+            "t": round(float(eng.map_time), 1),
+            "round": int(eng.round_num),
+            "phase": str(eng.phase),
+            "lights_out": bool(eng.lights_out),
+            "tasks_completed_total": int(eng.tasks_completed_total),
+            "alive": list(alive_list),
+            "positions": {p: (round(eng.positions[p][0], 1), round(eng.positions[p][1], 1)) for p in alive_list},
+            "doing_task": {p: bool(eng.is_doing_task[p]) for p in alive_list},
+            "bodies": [(round(float(b["x"]), 1), round(float(b["y"]), 1), str(b["victim"])) for b in eng.bodies],
+            "agent_action": action_label,
+            "suspicion": {k: round(float(v), 3) for k, v in env.suspicion.items()},
+        }
+
+    frames: list[dict[str, Any]] = [_capture_frame("START")]
+    done = False
+    ep_return = 0.0
+    steps = 0
+    while not done and steps < 1200:
+        action, _, _, _ = net.act(obs, info["action_mask"], greedy=greedy)
+        obs, rew, done, info = env.step(action)
+        ep_return += float(rew)
+        steps += 1
+        frames.append(_capture_frame(ACTION_NAMES[action]))
+
+    # Merge full meeting chat/vote logs with Bayesian posterior records
+    env_m_by_id = {int(m["meeting_id"]): m for m in info.get("meetings", [])}
+    detailed_meetings: list[dict[str, Any]] = []
+    for raw_m in env.engine.meetings_log:
+        mid = int(raw_m["meeting_id"])
+        bayes_rec = env_m_by_id.get(mid, {})
+        chat_lines = [
+            {
+                "player": c["player"],
+                "role": env.engine.roles[c["player"]],
+                "is_rl_agent": c["player"] == env.agent_id,
+                "chat_type": c["type"],
+                "text": format_quick_chat(c["type"], c.get("args")),
+            }
+            for c in raw_m.get("quick_chat", [])
+        ]
+        detailed_meetings.append(
+            {
+                "meeting_id": mid,
+                "round": int(raw_m["round"]),
+                "t_called": float(raw_m["t_called"]),
+                "trigger": str(raw_m["trigger"]),
+                "caller": str(raw_m["caller"]),
+                "victim": raw_m.get("victim"),
+                "body_zone": raw_m.get("body_zone"),
+                "alive_at_meeting": list(raw_m.get("alive_at_meeting", [])),
+                "chat_lines": chat_lines,
+                "votes": {p: v["target"] for p, v in raw_m.get("votes", {}).items()},
+                "ejected": raw_m.get("ejected"),
+                "ejected_role": raw_m.get("ejected_role"),
+                "pre_chat_posterior": bayes_rec.get("pre_chat_posterior", {}),
+                "post_chat_posterior": bayes_rec.get("post_chat_posterior", {}),
+                "voted_impostor": bayes_rec.get("voted_impostor"),
+                "top1_correct": bayes_rec.get("top1_correct"),
+            }
+        )
+
+    return {
+        "bayes_tier": bayes_tier,
+        "seed": seed,
+        "policy_source": policy_source,
+        "agent_id": env.agent_id,
+        "impostor_id": env.engine.impostor_id,
+        "roles": dict(env.engine.roles),
+        "winner": info["winner"],
+        "win_reason": info["win_reason"],
+        "crewmate_win": bool(info["crewmate_win"]),
+        "tasks_completed_personal": int(info["tasks_completed_personal"]),
+        "tasks_completed_total": int(env.engine.tasks_completed_total),
+        "total_return": round(ep_return, 3),
+        "voting_accuracy": info["voting_accuracy"],
+        "frames": frames,
+        "meetings": detailed_meetings,
     }
 
 

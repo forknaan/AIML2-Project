@@ -82,6 +82,40 @@ def test_zero_partial_observability_leakage() -> None:
     vec_b = env._build_obs(obs_raw_b)
     mask_b = env.get_action_mask(obs_raw_b)
 
+    # Ensure teammates_use_bayes=True also keeps 0.0 partial-obs leakage
+    env_b = MiniAmongUsEnv(
+        role_mode="crewmate",
+        bayes_tier=4,
+        meeting_mode="bayes_net",
+        bayes_model_path="models/human_bayes_net.json",
+        teammates_use_bayes=True,
+        seed=7,
+    )
+    env_b.reset(seed=7, agent_slot=crew_slot)
+    env_b.engine.positions[crew_slot] = ROOM_CENTERS["Cafeteria"]
+    env_b.engine.positions[other] = (120.0, 560.0)
+    vec_b1 = env_b._build_obs(env_b.engine.get_observation(crew_slot))
+    env_b.engine.positions[other] = (1050.0, 140.0)
+    vec_b2 = env_b._build_obs(env_b.engine.get_observation(crew_slot))
+    assert float(np.max(np.abs(vec_b1 - vec_b2))) == 0.0, "teammates_use_bayes leaked into obs!"
+
+    # Verify GO_NEAREST_TASK (action=1) walks to station, auto-interacts, & finishes a task
+    env_t = MiniAmongUsEnv(role_mode="crewmate", bayes_tier=4, meeting_mode="heuristic", seed=17)
+    _, info_t = env_t.reset(seed=17)
+    for p in PLAYERS:
+        if p != env_t.agent_id:
+            env_t.engine.roles[p] = "CREWMATE"  # isolate navigation + task channeling test
+    env_t.engine.kill_cooldown = 999.0
+    done_t = False
+    for _ in range(90):
+        if done_t or info_t["tasks_completed_personal"] >= 1:
+            break
+        act_t = 1 if info_t["action_mask"][1] else 0
+        _, _, done_t, info_t = env_t.step(act_t)
+    assert info_t["tasks_completed_personal"] >= 1, (
+        f"Expected GO_NEAREST_TASK to complete >=1 task, got {info_t['tasks_completed_personal']}"
+    )
+
     max_diff = float(np.max(np.abs(vec_a - vec_b)))
     assert max_diff == 0.0, f"Partial observability leak detected: max diff = {max_diff}"
     assert np.array_equal(mask_a, mask_b), "Action mask leaked off-vision state!"
@@ -242,6 +276,22 @@ def test_full_episodes_all_tiers_and_modes() -> None:
     )
     info_i, _ = _run_random_legal_episode(env_imp, seed=401)
     assert info_i["role"] == "IMPOSTOR"
+
+    # Regression check: repeating a patrol action once arrived at target never freezes map_time
+    env_patrol = MiniAmongUsEnv(
+        role_mode="crewmate", meeting_mode="heuristic", rrt_max_iter=150, seed=500
+    )
+    _, p_info = env_patrol.reset(seed=500)
+    prev_t = float(env_patrol.engine.map_time)
+    for _ in range(120):
+        act = 6 if p_info["action_mask"][6] else 0
+        _, _, p_done, p_info = env_patrol.step(act)
+        assert env_patrol.engine.map_time > prev_t, (
+            f"Time froze at t={prev_t} on repeated patrol action {act}"
+        )
+        prev_t = float(env_patrol.engine.map_time)
+        if p_done:
+            break
 
 
 def test_throughput_benchmark() -> None:

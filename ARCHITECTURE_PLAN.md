@@ -211,11 +211,11 @@ class PathFollower:
   At meeting time, the collected round evidence is passed to `AmongUsBayesNet.predict_meeting_posterior(..., tier=self.bayes_tier)`.
 * **Action Space (`"tactical_rrt"` — `Discrete(15)` high-level tactical goals + exact binary mask $m_t \in \{0,1\}^{15}$):**
   * `0`: `HOLD_IDLE` (stand still / continue active task channel or lights repair; variable mini-game duration handled in `engine.py`)
-  * `1`: `GO_NEAREST_TASK` (RRT\* to nearest incomplete task, or nearest task station to fake as Impostor)
-  * `2`: `GO_LIGHTS_PANEL` (RRT\* to Electrical breaker when `lights_out == True`)
-  * `3`: `GO_VISIBLE_BODY` (RRT\* to nearest visible dead body)
+  * `1`: `GO_NEAREST_TASK` (RRT\* to nearest incomplete task — or nearest task station to fake as Impostor; automatically triggers `interact` and holds stationary once in station range to complete the task cleanly)
+  * `2`: `GO_LIGHTS_PANEL` (RRT\* to Electrical breaker when `lights_out == True`; automatically triggers `interact` and holds stationary once inside breaker range)
+  * `3`: `GO_VISIBLE_BODY` (RRT\* to nearest visible dead body; automatically triggers `interact` once in report range)
   * `4`: `GO_EMERGENCY_BUTTON` (RRT\* to Cafeteria button)
-  * `5..9`: `PATROL_ROOM_0..4` (RRT\* to `Medbay`, `Admin`, `Storage`, `Reactor`, `Electrical`; also serves as escape room selection)
+  * `5..9`: `PATROL_ROOM_0..4` (RRT\* to `Medbay`, `Admin`, `Storage`, `Reactor`, `Electrical`; also serves as escape room selection and cancels channeling if fleeing)
   * `10`: `STALK_OR_FLEE_PLAYER` (Crewmate: threat-penalized RRT\* escape route away from nearest visible or highest-suspicion player; Impostor: RRT\* toward nearest visible Crewmate)
   * `11`: `INTERACT` (`E` key: report / fix lights / start task / call emergency)
   * `12`: `KILL` (Impostor only, masked off unless `can_kill_target is not None`)
@@ -223,8 +223,8 @@ class PathFollower:
   * `14`: `SABOTAGE_LIGHTS` (Impostor only, masked off unless `can_sabotage == True`)
 * **Decision Interval (`frame_skip`):** Default `5` ticks (`0.5s`) in `tactical_rrt` mode (`PathFollower` outputs smooth 10 Hz WASD keys across sub-ticks, breaking early on arrival, phase change, kill, or task completion).
 * **Meeting Resolution (`meeting_mode`):**
-  * `"bayes_net"` **(MVP Primary for Experiment — Two-Pass Bayes-Guided Discussion & Voting):**
-    1. **Discussion pass (before voting):** Before players vote, calls `social_bayes.AmongUsBayesNet.choose_meeting_chat(...)` (which runs Pass 1 `predict_meeting_posterior(...)` on the active `bayes_tier` $\in \{1, 2, 3, 4\}$ using only the map-phase clues collected so far, leaving chat/vouch/accusation nodes unobserved) so the agent generates structured Quick Chat directly from Bayesian inference: `ACCUSE` a witnessed killer/venter (`SAW_KILL` / `SAW_VENT`) or top high-suspicion suspect, `VOUCH` for a low-suspicion player seen in a room, or honestly `CLAIM_LOC` / `PASS`. (`env.py` will invoke `AmongUsBayesNet.choose_meeting_chat(...)` during Pass 1.)
+  * `"bayes_net"` **(MVP Primary for Experiment — Two-Pass Bayes-Guided Discussion & Voting, `teammates_use_bayes=True`):**
+    1. **Discussion pass (before voting):** Before players vote, calls `social_bayes.AmongUsBayesNet.choose_meeting_chat(...)` (which runs Pass 1 `predict_meeting_posterior(...)` on the active `bayes_tier` $\in \{1, 2, 3, 4\}$ using only the map-phase clues collected so far, leaving chat/vouch/accusation nodes unobserved) so the agent generates structured Quick Chat directly from Bayesian inference: `ACCUSE` a witnessed killer/venter (`SAW_KILL` / `SAW_VENT`) or top high-suspicion suspect, `VOUCH` for a low-suspicion player seen in a room, or honestly `CLAIM_LOC` / `PASS`. When `teammates_use_bayes=True`, each alive Crewmate teammate maintains an isolated per-player partial-observability tracker and uses the same active-tier Bayesian chat & vote pipeline (isolated from `obs(112)`) so cooperative team voting reflects `E1`–`E4` evidence rather than `choose_bot_vote` random skipping.
     2. **Voting pass (after everyone speaks):** Re-runs `social_bayes.AmongUsBayesNet.predict_meeting_posterior(...)` using Likelihood Weighted Sampling on the active `bayes_tier` with the completed meeting's chat, witness-contradiction, vouch, and accusation clues included, updates the agent's 4-dim suspicion posterior for the next round, votes for $\arg\max_p P(\text{Imp}=p)$ if confidence $\ge \tau$ else `SKIP`, and logs per-step **voting accuracy** in `info`.
   * `"heuristic"` **(Unit-test / Map-only control):** Uses built-in bot chat/voting from [engine.py](engine.py).
 * **Dense Reward Shaping (`RewardConfig` dataclass, logged in `info["reward_terms"]`):**

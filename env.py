@@ -6,6 +6,9 @@ Implements Module 2 of ARCHITECTURE_PLAN.md (M2 + M2b):
   short-term memory (zero hidden-role or off-vision coordinate leakage).
 - 15-action `tactical_rrt` space with exact boolean invalid action masking
   (`get_action_mask`), driving `RRTStarPlanner` + `PathFollower` (`motion_planner.py`).
+  Tactical objective actions (`GO_NEAREST_TASK`, `GO_LIGHTS_PANEL`, `GO_VISIBLE_BODY`)
+  automatically interact and hold stationary to finish tasks/lights/reports once
+  within range, while patrol/flee actions cancel channeling naturally.
 - Approved Option B Two-Pass Bayes-Guided Meeting Flow (`meeting_mode="bayes_net"`):
   1. Discussion pass: delegates to `AmongUsBayesNet.choose_meeting_chat(...)` on active
      tier `bayes_tier` (1..4) using map-phase clues collected so far to choose
@@ -14,6 +17,11 @@ Implements Module 2 of ARCHITECTURE_PLAN.md (M2 + M2b):
   2. Voting pass: incorporates all speakers' chat, witness contradictions, vouches,
      and accusations via `AmongUsBayesNet.predict_meeting_posterior(...)`, updates the
      4-dim suspicion slice for the next round, and votes `argmax` above threshold or `SKIP`.
+- Documented `teammates_use_bayes: bool = True` option (consistent across `E1`..`E4`):
+  when enabled in `"bayes_net"` mode, alive Crewmate teammates each track their own
+  isolated partial-observability round buffer and run the same active-tier Bayesian
+  discussion + voting pipeline (isolated from `obs(112)`) so Crewmates cooperate at
+  meetings rather than letting legacy 65%-skip heuristic bots block ejections.
 - Supports `"crewmate"` (MVP), `"impostor"`, and `"both"` role modes plus `"heuristic"`
   map-only meeting control, with decomposed `reward_terms` logging.
 
@@ -258,6 +266,335 @@ def _default_bayes_net() -> AmongUsBayesNet:
     return AmongUsBayesNet(strict_partial_obs=True).fit(fallback_rows, default_alpha=1.0)
 
 
+class _PlayerObsTracker:
+    """Isolated per-player strict partial-observability round memory & Bayes feature builder."""
+
+    def __init__(self, player_id: str) -> None:
+        self.player_id: str = player_id
+        self.other_slots: tuple[str, ...] = tuple(p for p in PLAYERS if p != player_id)
+        self.round_start_t: float = 0.0
+        self.prev_task_bar: int = 0
+        self.known_body_pos: tuple[float, float] | None = None
+        self.last_any_seen_t: float = -1.0
+        self.self_room_visits: list[tuple[float, str]] = []
+        self.mem: dict[str, dict[str, Any]] = {}
+
+    def reset_round(self, obs: dict[str, Any]) -> None:
+        self.round_start_t = float(obs["map_time"])
+        self.prev_task_bar = int(obs["tasks_completed_total"])
+        self.known_body_pos = None
+        self.last_any_seen_t = -1.0
+        self.self_room_visits = []
+        if obs["zone"] in ROOMS:
+            self.self_room_visits.append((float(obs["map_time"]), str(obs["zone"])))
+        self.mem = {
+            p: {
+                "seen_ever": False,
+                "last_x": 0.0,
+                "last_y": 0.0,
+                "last_vx": 0.0,
+                "last_vy": 0.0,
+                "last_room": None,
+                "last_seen_t": -1.0,
+                "is_doing_task": False,
+                "saw_crime": False,
+                "saw_vent": False,
+                "saw_kill": False,
+                "anchors": [],
+                "seen_ticks": 0,
+                "alone_ticks": 0,
+                "witness_ids": set(),
+                "ch_active": False,
+                "ch_start_t": 0.0,
+                "ch_bar_start": self.prev_task_bar,
+                "task_bar_discrepancy": 0,
+            }
+            for p in self.other_slots
+        }
+
+    def update(self, obs: dict[str, Any]) -> None:
+        """Update strict partial-obs memory exclusively from `engine.get_observation(player_id)`."""
+        t_now = float(obs["map_time"])
+        bar_now = int(obs["tasks_completed_total"])
+        alive_set = set(obs["alive_players"])
+
+        if obs["zone"] in ROOMS:
+            self.self_room_visits.append((t_now, str(obs["zone"])))
+
+        if obs["visible_bodies"]:
+            px, py = float(obs["x"]), float(obs["y"])
+            nearest_b = min(
+                obs["visible_bodies"],
+                key=lambda b: (b["x"] - px) ** 2 + (b["y"] - py) ** 2,
+            )
+            self.known_body_pos = (float(nearest_b["x"]), float(nearest_b["y"]))
+
+        vis_map: dict[str, dict[str, Any]] = {
+            vp["player_id"]: vp for vp in obs["visible_players"]
+        }
+        if vis_map:
+            self.last_any_seen_t = t_now
+
+        saw_kill_pids = {
+            sg["subject"]
+            for sg in obs["my_recent_sightings"]
+            if sg.get("kind") == "SAW_KILL" and sg.get("subject") in self.mem
+        }
+        saw_vent_pids = {
+            sg["subject"]
+            for sg in obs["my_recent_sightings"]
+            if sg.get("kind") == "SAW_VENT" and sg.get("subject") in self.mem
+        }
+
+        for p in self.other_slots:
+            pm = self.mem[p]
+            pm["saw_kill"] = p in saw_kill_pids
+            pm["saw_vent"] = p in saw_vent_pids
+            pm["saw_crime"] = pm["saw_kill"] or pm["saw_vent"]
+
+            if p not in alive_set:
+                pm["last_vx"] = 0.0
+                pm["last_vy"] = 0.0
+                pm["is_doing_task"] = False
+                pm["ch_active"] = False
+                continue
+
+            if p in vis_map:
+                vp = vis_map[p]
+                vx_p, vy_p = float(vp["x"]), float(vp["y"])
+                vzone = get_zone(vx_p, vy_p)
+                pm["seen_ever"] = True
+                pm["last_x"] = vx_p
+                pm["last_y"] = vy_p
+                pm["last_vx"] = float(vp["vx"])
+                pm["last_vy"] = float(vp["vy"])
+                pm["last_room"] = vzone if vzone in ROOMS else pm["last_room"]
+                pm["last_seen_t"] = t_now
+                pm["seen_ticks"] += 1
+                pm["anchors"].append((t_now, vx_p, vy_p))
+
+                co_witnesses = {self.player_id}
+                for q_id, q_vp in vis_map.items():
+                    if q_id != p and math.hypot(q_vp["x"] - vx_p, q_vp["y"] - vy_p) <= 220.0:
+                        co_witnesses.add(q_id)
+                pm["witness_ids"].update(co_witnesses)
+                if len(co_witnesses) <= 1:
+                    pm["alone_ticks"] += 1
+
+                doing = bool(vp["is_doing_task"])
+                pm["is_doing_task"] = doing
+                if doing:
+                    if not pm["ch_active"]:
+                        pm["ch_active"] = True
+                        pm["ch_start_t"] = t_now
+                        pm["ch_bar_start"] = self.prev_task_bar
+                elif pm["ch_active"]:
+                    if (
+                        (t_now - pm["ch_start_t"]) >= 1.5
+                        and (bar_now - pm["ch_bar_start"]) <= 0
+                        and not obs["visible_bodies"]
+                    ):
+                        pm["task_bar_discrepancy"] = 1
+                    pm["ch_active"] = False
+            else:
+                pm["last_vx"] = 0.0
+                pm["last_vy"] = 0.0
+                pm["is_doing_task"] = False
+                if pm["ch_active"]:
+                    if (
+                        (t_now - pm["ch_start_t"]) >= 1.5
+                        and (bar_now - pm["ch_bar_start"]) <= 0
+                        and not obs["visible_bodies"]
+                    ):
+                        pm["task_bar_discrepancy"] = 1
+                    pm["ch_active"] = False
+
+        self.prev_task_bar = bar_now
+
+    def check_logic_flags(
+        self,
+        pid: str,
+        chat_entry: dict[str, Any],
+        meeting: dict[str, Any],
+    ) -> tuple[int, int]:
+        """Strict partial-obs travel feasibility & self-witness contradiction check."""
+        ctype = chat_entry["type"]
+        if ctype not in ("CLAIM_LOC", "VOUCH"):
+            return (0, 0)
+
+        args = chat_entry.get("args", {})
+        claimed_room = str(args.get("room", ""))
+        if claimed_room not in ROOM_AABBS:
+            return (1, 0)
+
+        r_start = self.round_start_t
+        t_called = float(meeting["t_called"])
+        if ctype == "CLAIM_LOC":
+            win = parse_time_window(str(args.get("time_window", "")))
+            if win is None:
+                return (1, 0)
+            w_start, w_end = win
+        else:
+            w_start, w_end = r_start, t_called
+
+        pm = self.mem.get(pid)
+        anchors: list[tuple[float, float, float]] = [(r_start, *SPAWN_POINTS[pid])]
+        if pm is not None:
+            anchors.extend(pm["anchors"])
+        if meeting["caller"] == pid:
+            if meeting["trigger"] == "BODY_REPORT" and self.known_body_pos is not None:
+                anchors.append((t_called, self.known_body_pos[0], self.known_body_pos[1]))
+            elif meeting["trigger"] == "EMERGENCY":
+                anchors.append((t_called, EMERGENCY_BUTTON_POS[0], EMERGENCY_BUTTON_POS[1]))
+
+        candidates: list[float] = [w_start, w_end]
+        cur = w_start + 0.5
+        while cur < w_end:
+            candidates.append(cur)
+            cur += 0.5
+        anchor_dists = [
+            (t_anc, min_walk_dist_to_room(ax, ay, claimed_room)) for t_anc, ax, ay in anchors
+        ]
+        can_reach = any(
+            all(dist <= PLAYER_SPEED * (abs(tau - t_anc) + 0.25) for t_anc, dist in anchor_dists)
+            for tau in candidates
+        )
+        impossible_travel = 0 if can_reach else 1
+
+        self_in_room = any(
+            rm == claimed_room and (w_start - 0.1 <= t <= w_end + 0.1)
+            for t, rm in self.self_room_visits
+        )
+        target_id = str(args.get("target", "")) if ctype == "VOUCH" else pid
+        tgt_pm = self.mem.get(target_id)
+        tgt_seen_in_window = False
+        if tgt_pm is not None:
+            tgt_seen_in_window = any(
+                (w_start - 0.1 <= t_anc <= w_end + 0.1) and get_zone(ax, ay) == claimed_room
+                for t_anc, ax, ay in tgt_pm["anchors"]
+            )
+        witness_contradiction = 1 if (self_in_room and not tgt_seen_in_window) else 0
+        return (impossible_travel, witness_contradiction)
+
+    def build_evidence_rows(
+        self,
+        obs: dict[str, Any],
+        quick_chat_items: list[dict[str, Any]],
+        include_social_counts: bool,
+    ) -> list[dict[str, Any]]:
+        """Build 1 evidence row per alive candidate using ONLY this tracker's `obs` memory."""
+        meeting = obs["meeting"]
+        assert meeting is not None
+        alive_at_meeting = list(meeting["alive_at_meeting"])
+        is_body_report = meeting["trigger"] == "BODY_REPORT"
+        body_ref = self.known_body_pos
+        if is_body_report and body_ref is None and meeting.get("body_zone"):
+            body_ref = _zone_center(str(meeting["body_zone"]))
+
+        chat_by_player = {c["player"]: c for c in quick_chat_items}
+        rows: list[dict[str, Any]] = []
+
+        for pid in alive_at_meeting:
+            if pid == self.player_id:
+                rows.append({"player_id": pid})
+                continue
+
+            pm = self.mem[pid]
+            reported = 1 if meeting["caller"] == pid else 0
+            if not is_body_report or body_ref is None:
+                body_prox: float | None = -1.0
+            elif reported == 1:
+                body_prox = 0.0
+            elif pm["seen_ever"]:
+                body_prox = round(
+                    math.hypot(pm["last_x"] - body_ref[0], pm["last_y"] - body_ref[1]), 1
+                )
+            else:
+                body_prox = -1.0
+
+            saw_vent_chat = any(
+                c["type"] == "ACCUSE"
+                and c.get("args", {}).get("target") == pid
+                and c.get("args", {}).get("reason") == "SAW_VENT"
+                for c in quick_chat_items
+            )
+            saw_vent = 1 if (pm["saw_vent"] or saw_vent_chat) else 0
+
+            chat_entry = chat_by_player.get(pid)
+            if chat_entry is not None:
+                chat_type: str | None = str(chat_entry["type"])
+                imp_travel, wit_contra = self.check_logic_flags(pid, chat_entry, meeting)
+            else:
+                chat_type = None
+                imp_travel = 0
+                wit_contra = 0
+
+            if pm["seen_ticks"] > 0:
+                time_alone: float | None = round(pm["alone_ticks"] / pm["seen_ticks"], 6)
+                wit_count: int | None = len(pm["witness_ids"])
+            else:
+                time_alone = None
+                wit_count = None
+
+            if include_social_counts:
+                vouches = sum(
+                    1
+                    for c in quick_chat_items
+                    if c["player"] != pid
+                    and c["type"] == "VOUCH"
+                    and c.get("args", {}).get("target") == pid
+                )
+                accusations = sum(
+                    1
+                    for c in quick_chat_items
+                    if c["player"] != pid
+                    and c["type"] == "ACCUSE"
+                    and c.get("args", {}).get("target") == pid
+                )
+            else:
+                vouches = None
+                accusations = None
+
+            rows.append(
+                {
+                    "player_id": pid,
+                    "body_proximity": body_prox,
+                    "reported_body": reported,
+                    "task_bar_discrepancy": pm["task_bar_discrepancy"],
+                    "saw_vent": saw_vent,
+                    "chat_type": chat_type,
+                    "logic_impossible_travel": imp_travel,
+                    "time_alone_ratio": time_alone,
+                    "unique_witnesses_count": wit_count,
+                    "logic_witness_contradiction": wit_contra if chat_entry is not None else None,
+                    "vouches_received": vouches,
+                    "accusations_received": accusations,
+                }
+            )
+        return rows
+
+    def chat_context(self, meeting: dict[str, Any]) -> tuple[dict[str, str], str | None, str | None]:
+        seen_rooms = {
+            p: str(self.mem[p]["last_room"])
+            for p in self.other_slots
+            if self.mem[p]["seen_ever"] and self.mem[p]["last_room"] in ROOMS
+        }
+        windows = meeting["time_windows"]
+        self_room: str | None = None
+        matched_win: str | None = None
+        if windows and self.self_room_visits:
+            visit_t, visit_rm = self.self_room_visits[-1]
+            if visit_rm in ROOMS:
+                self_room = visit_rm
+                matched_win = windows[-1]
+                for w_str in windows:
+                    bounds = parse_time_window(w_str)
+                    if bounds and bounds[0] <= visit_t <= bounds[1]:
+                        matched_win = w_str
+                        break
+        return seen_rooms, self_room, matched_win
+
+
 class MiniAmongUsEnv:
     """Partial-observability Mini-Among Us RL environment with RRT* navigation & Bayes meetings."""
 
@@ -275,6 +612,7 @@ class MiniAmongUsEnv:
         vote_threshold: float = 0.35,
         chat_accuse_threshold: float = 0.45,
         chat_vouch_threshold: float = 0.18,
+        teammates_use_bayes: bool = True,
         reward_config: RewardConfig | None = None,
         seed: int | None = None,
     ) -> None:
@@ -297,6 +635,7 @@ class MiniAmongUsEnv:
         self.vote_threshold: float = float(vote_threshold)
         self.chat_accuse_threshold: float = float(chat_accuse_threshold)
         self.chat_vouch_threshold: float = float(chat_vouch_threshold)
+        self.teammates_use_bayes: bool = bool(teammates_use_bayes)
         self.reward_cfg: RewardConfig = reward_config or RewardConfig()
 
         self._env_rng = random.Random(seed)
@@ -320,12 +659,9 @@ class MiniAmongUsEnv:
         self.agent_id: str = "P0"
         self.other_slots: tuple[str, ...] = ("P1", "P2", "P3", "P4")
         self._bot_mems: dict[str, dict[str, Any]] = {p: {} for p in PLAYERS}
-        self._round_start_t: float = 0.0
-        self._prev_task_bar: int = 0
+        self._tracker: _PlayerObsTracker = _PlayerObsTracker("P0")
+        self._teammate_trackers: dict[str, _PlayerObsTracker] = {}
         self._player_mem: dict[str, dict[str, Any]] = {}
-        self._self_room_visits: list[tuple[float, str]] = []
-        self._known_body_pos: tuple[float, float] | None = None
-        self._last_any_seen_t: float = -1.0
         self.suspicion: dict[str, float] = {}
         self._meetings_held: int = 0
         self._meeting_history: list[dict[str, Any]] = []
@@ -341,36 +677,11 @@ class MiniAmongUsEnv:
         self._nav_tick_counter: int = 0
 
     def _init_round_buffers(self, obs: dict[str, Any]) -> None:
-        self._round_start_t = float(obs["map_time"])
-        self._prev_task_bar = int(obs["tasks_completed_total"])
-        self._known_body_pos = None
-        self._last_any_seen_t = -1.0
-        self._self_room_visits = []
-        if obs["zone"] in ROOMS:
-            self._self_room_visits.append((float(obs["map_time"]), str(obs["zone"])))
-        self._player_mem = {}
-        for p in self.other_slots:
-            self._player_mem[p] = {
-                "seen_ever": False,
-                "last_x": 0.0,
-                "last_y": 0.0,
-                "last_vx": 0.0,
-                "last_vy": 0.0,
-                "last_room": None,
-                "last_seen_t": -1.0,
-                "is_doing_task": False,
-                "saw_crime": False,
-                "saw_vent": False,
-                "saw_kill": False,
-                "anchors": [],
-                "seen_ticks": 0,
-                "alone_ticks": 0,
-                "witness_ids": set(),
-                "ch_active": False,
-                "ch_start_t": 0.0,
-                "ch_bar_start": self._prev_task_bar,
-                "task_bar_discrepancy": 0,
-            }
+        self._tracker.reset_round(obs)
+        self._player_mem = self._tracker.mem
+        for p, tr in self._teammate_trackers.items():
+            if p in self.engine.alive_set:
+                tr.reset_round(self.engine.get_observation(p))
         self._active_nav_action = None
         self._active_nav_goal = None
         self._active_nav_replan_tick = 0
@@ -412,6 +723,16 @@ class MiniAmongUsEnv:
             self.agent_id = self._env_rng.choice(PLAYERS)
 
         self.other_slots = tuple(p for p in PLAYERS if p != self.agent_id)
+        self._tracker = _PlayerObsTracker(self.agent_id)
+        self._teammate_trackers = (
+            {
+                p: _PlayerObsTracker(p)
+                for p in self.other_slots
+                if self.engine.roles[p] == "CREWMATE"
+            }
+            if self.teammates_use_bayes and self.meeting_mode == "bayes_net"
+            else {}
+        )
         self.follower = PathFollower(planner=self.planner, max_iter=self.rrt_max_iter)
         self._meetings_held = 0
         self._meeting_history = []
@@ -424,110 +745,17 @@ class MiniAmongUsEnv:
         obs = self.engine.get_observation(self.agent_id)
         self._init_round_buffers(obs)
         self._reset_uniform_suspicion(obs)
-        self._update_memory_from_obs(obs)
+        self._update_all_trackers(obs)
 
         vec = self._build_obs(obs)
         info = self._build_info(obs, reward_terms={})
         return vec, info
 
-    def _update_memory_from_obs(self, obs: dict[str, Any]) -> None:
-        """Update strict partial-obs player spatial memory and evidence counters from `obs`."""
-        t_now = float(obs["map_time"])
-        bar_now = int(obs["tasks_completed_total"])
-        alive_set = set(obs["alive_players"])
-
-        if obs["zone"] in ROOMS:
-            self._self_room_visits.append((t_now, str(obs["zone"])))
-
-        if obs["visible_bodies"]:
-            px, py = float(obs["x"]), float(obs["y"])
-            nearest_b = min(
-                obs["visible_bodies"],
-                key=lambda b: (b["x"] - px) ** 2 + (b["y"] - py) ** 2,
-            )
-            self._known_body_pos = (float(nearest_b["x"]), float(nearest_b["y"]))
-
-        vis_map: dict[str, dict[str, Any]] = {
-            vp["player_id"]: vp for vp in obs["visible_players"]
-        }
-        if vis_map:
-            self._last_any_seen_t = t_now
-
-        saw_kill_pids = {
-            sg["subject"]
-            for sg in obs["my_recent_sightings"]
-            if sg.get("kind") == "SAW_KILL" and sg.get("subject") in self._player_mem
-        }
-        saw_vent_pids = {
-            sg["subject"]
-            for sg in obs["my_recent_sightings"]
-            if sg.get("kind") == "SAW_VENT" and sg.get("subject") in self._player_mem
-        }
-
-        for p in self.other_slots:
-            pm = self._player_mem[p]
-            pm["saw_kill"] = p in saw_kill_pids
-            pm["saw_vent"] = p in saw_vent_pids
-            pm["saw_crime"] = pm["saw_kill"] or pm["saw_vent"]
-
-            if p not in alive_set:
-                pm["last_vx"] = 0.0
-                pm["last_vy"] = 0.0
-                pm["is_doing_task"] = False
-                pm["ch_active"] = False
-                continue
-
-            if p in vis_map:
-                vp = vis_map[p]
-                vx_p, vy_p = float(vp["x"]), float(vp["y"])
-                vzone = get_zone(vx_p, vy_p)
-                pm["seen_ever"] = True
-                pm["last_x"] = vx_p
-                pm["last_y"] = vy_p
-                pm["last_vx"] = float(vp["vx"])
-                pm["last_vy"] = float(vp["vy"])
-                pm["last_room"] = vzone if vzone in ROOMS else pm["last_room"]
-                pm["last_seen_t"] = t_now
-                pm["seen_ticks"] += 1
-                pm["anchors"].append((t_now, vx_p, vy_p))
-
-                co_witnesses = {self.agent_id}
-                for q_id, q_vp in vis_map.items():
-                    if q_id != p and math.hypot(q_vp["x"] - vx_p, q_vp["y"] - vy_p) <= 220.0:
-                        co_witnesses.add(q_id)
-                pm["witness_ids"].update(co_witnesses)
-                if len(co_witnesses) <= 1:
-                    pm["alone_ticks"] += 1
-
-                doing = bool(vp["is_doing_task"])
-                pm["is_doing_task"] = doing
-                if doing:
-                    if not pm["ch_active"]:
-                        pm["ch_active"] = True
-                        pm["ch_start_t"] = t_now
-                        pm["ch_bar_start"] = self._prev_task_bar
-                elif pm["ch_active"]:
-                    if (
-                        (t_now - pm["ch_start_t"]) >= 1.5
-                        and (bar_now - pm["ch_bar_start"]) <= 0
-                        and not obs["visible_bodies"]
-                    ):
-                        pm["task_bar_discrepancy"] = 1
-                    pm["ch_active"] = False
-            else:
-                pm["last_vx"] = 0.0
-                pm["last_vy"] = 0.0
-                pm["is_doing_task"] = False
-                if pm["ch_active"]:
-                    if (
-                        (t_now - pm["ch_start_t"]) >= 1.5
-                        and (bar_now - pm["ch_bar_start"]) <= 0
-                        and not obs["visible_bodies"]
-                    ):
-                        pm["task_bar_discrepancy"] = 1
-                    pm["ch_active"] = False
-
-        self._prev_task_bar = bar_now
+    def _update_all_trackers(self, agent_obs: dict[str, Any]) -> None:
+        self._tracker.update(agent_obs)
+        for p, tr in self._teammate_trackers.items():
+            if p in self.engine.alive_set:
+                tr.update(self.engine.get_observation(p))
 
     def _nearest_objective_target(
         self, obs: dict[str, Any]
@@ -548,7 +776,7 @@ class MiniAmongUsEnv:
         return ((float(best_v["x"]), float(best_v["y"])), str(best_v["room"]))
 
     def _build_obs(self, obs: dict[str, Any]) -> np.ndarray:
-        """Assemble exact 112-dim float32 observation vector strictly from `obs`."""
+        """Assemble exact 112-dim float32 observation vector strictly from `obs` and self tracker."""
         vec = np.zeros(OBS_DIM, dtype=np.float32)
         px, py = float(obs["x"]), float(obs["y"])
         vx, vy = float(obs["vx"]), float(obs["vy"])
@@ -623,7 +851,7 @@ class MiniAmongUsEnv:
         t_now = float(obs["map_time"])
         for slot_i, p in enumerate(self.other_slots):
             base = 58 + slot_i * 9
-            pm = self._player_mem[p]
+            pm = self._tracker.mem[p]
             p_alive = p in alive_set
             p_vis = p in vis_ids
             vec[base + 0] = 1.0 if p_alive else 0.0
@@ -675,12 +903,12 @@ class MiniAmongUsEnv:
             ent_norm = 0.0
 
         any_crime = any(
-            (p in alive_set) and self._player_mem[p]["saw_crime"] for p in self.other_slots
+            (p in alive_set) and self._tracker.mem[p]["saw_crime"] for p in self.other_slots
         )
         any_task_disc = (
             self.bayes_tier >= 2
             and any(
-                (p in alive_set) and self._player_mem[p]["task_bar_discrepancy"] == 1
+                (p in alive_set) and self._tracker.mem[p]["task_bar_discrepancy"] == 1
                 for p in self.other_slots
             )
         )
@@ -693,8 +921,8 @@ class MiniAmongUsEnv:
         vec[108] = 1.0 if any_crime else 0.0
         vec[109] = 1.0 if any_task_disc else 0.0
         vec[110] = min(1.0, len(obs["visible_players"]) / 4.0)
-        if self._last_any_seen_t >= 0.0:
-            vec[111] = min(1.0, max(0.0, t_now - self._last_any_seen_t) / 30.0)
+        if self._tracker.last_any_seen_t >= 0.0:
+            vec[111] = min(1.0, max(0.0, t_now - self._tracker.last_any_seen_t) / 30.0)
         else:
             vec[111] = 1.0
 
@@ -776,7 +1004,7 @@ class MiniAmongUsEnv:
                 if p not in alive_set:
                     continue
                 susp = float(self.suspicion.get(p, 0.0))
-                pm = self._player_mem[p]
+                pm = self._tracker.mem[p]
                 if p in vis_map:
                     vp = vis_map[p]
                     w = 18.0 + 30.0 * susp + (25.0 if pm["saw_crime"] else 0.0)
@@ -831,169 +1059,55 @@ class MiniAmongUsEnv:
             self._active_nav_goal = goal
             self._active_nav_replan_tick = self._nav_tick_counter
 
-    def _check_logic_flags_partial_obs(
-        self,
-        pid: str,
-        chat_entry: dict[str, Any],
-        meeting: dict[str, Any],
-    ) -> tuple[int, int]:
-        """Strict partial-obs travel feasibility & self-witness contradiction check."""
-        ctype = chat_entry["type"]
-        if ctype not in ("CLAIM_LOC", "VOUCH"):
-            return (0, 0)
-
-        args = chat_entry.get("args", {})
-        claimed_room = str(args.get("room", ""))
-        if claimed_room not in ROOM_AABBS:
-            return (1, 0)
-
-        r_start = self._round_start_t
-        t_called = float(meeting["t_called"])
-        if ctype == "CLAIM_LOC":
-            win = parse_time_window(str(args.get("time_window", "")))
-            if win is None:
-                return (1, 0)
-            w_start, w_end = win
-        else:
-            w_start, w_end = r_start, t_called
-
-        pm = self._player_mem.get(pid)
-        anchors: list[tuple[float, float, float]] = [(r_start, *SPAWN_POINTS[pid])]
-        if pm is not None:
-            anchors.extend(pm["anchors"])
-        if meeting["caller"] == pid:
-            if meeting["trigger"] == "BODY_REPORT" and self._known_body_pos is not None:
-                anchors.append((t_called, self._known_body_pos[0], self._known_body_pos[1]))
-            elif meeting["trigger"] == "EMERGENCY":
-                anchors.append((t_called, EMERGENCY_BUTTON_POS[0], EMERGENCY_BUTTON_POS[1]))
-
-        candidates: list[float] = [w_start, w_end]
-        cur = w_start + 0.5
-        while cur < w_end:
-            candidates.append(cur)
-            cur += 0.5
-        anchor_dists = [
-            (t_anc, min_walk_dist_to_room(ax, ay, claimed_room)) for t_anc, ax, ay in anchors
-        ]
-        can_reach = any(
-            all(dist <= PLAYER_SPEED * (abs(tau - t_anc) + 0.25) for t_anc, dist in anchor_dists)
-            for tau in candidates
+    def _run_bayes_chat_for_player(
+        self, player_id: str, tracker: _PlayerObsTracker, sp_obs: dict[str, Any]
+    ) -> dict[str, Any]:
+        assert self.bayes_net is not None
+        assert sp_obs["meeting"] is not None
+        ev_pre = tracker.build_evidence_rows(
+            sp_obs,
+            list(sp_obs["meeting"]["quick_chat"]),
+            include_social_counts=False,
         )
-        impossible_travel = 0 if can_reach else 1
-
-        self_in_room = any(
-            rm == claimed_room and (w_start - 0.1 <= t <= w_end + 0.1)
-            for t, rm in self._self_room_visits
+        seen_rooms, self_room, matched_win = tracker.chat_context(sp_obs["meeting"])
+        return self.bayes_net.choose_meeting_chat(
+            ev_pre,
+            self_player=player_id,
+            tier=self.bayes_tier,
+            method=self.bayes_method,
+            n_samples=self.bayes_n_samples,
+            seed=self._env_rng.randint(0, 2**31 - 1),
+            sightings=sp_obs["my_recent_sightings"],
+            seen_rooms=seen_rooms,
+            self_room=self_room,
+            time_window=matched_win,
+            accuse_threshold=self.chat_accuse_threshold,
+            vouch_threshold=self.chat_vouch_threshold,
         )
-        target_id = str(args.get("target", "")) if ctype == "VOUCH" else pid
-        tgt_pm = self._player_mem.get(target_id)
-        tgt_seen_in_window = False
-        if tgt_pm is not None:
-            tgt_seen_in_window = any(
-                (w_start - 0.1 <= t_anc <= w_end + 0.1) and get_zone(ax, ay) == claimed_room
-                for t_anc, ax, ay in tgt_pm["anchors"]
-            )
-        witness_contradiction = 1 if (self_in_room and not tgt_seen_in_window) else 0
-        return (impossible_travel, witness_contradiction)
 
-    def _build_meeting_evidence_rows(
-        self,
-        obs: dict[str, Any],
-        quick_chat_items: list[dict[str, Any]],
-        include_social_counts: bool,
-    ) -> list[dict[str, Any]]:
-        """Build 1 evidence row per alive candidate using ONLY `obs` and round memory."""
-        meeting = obs["meeting"]
-        assert meeting is not None
-        alive_at_meeting = list(meeting["alive_at_meeting"])
-        is_body_report = meeting["trigger"] == "BODY_REPORT"
-        body_ref = self._known_body_pos
-        if is_body_report and body_ref is None and meeting.get("body_zone"):
-            body_ref = _zone_center(str(meeting["body_zone"]))
-
-        chat_by_player = {c["player"]: c for c in quick_chat_items}
-        rows: list[dict[str, Any]] = []
-
-        for pid in alive_at_meeting:
-            if pid == self.agent_id:
-                rows.append({"player_id": pid})
-                continue
-
-            pm = self._player_mem[pid]
-            reported = 1 if meeting["caller"] == pid else 0
-            if not is_body_report or body_ref is None:
-                body_prox: float | None = -1.0
-            elif reported == 1:
-                body_prox = 0.0
-            elif pm["seen_ever"]:
-                body_prox = round(
-                    math.hypot(pm["last_x"] - body_ref[0], pm["last_y"] - body_ref[1]), 1
-                )
-            else:
-                body_prox = -1.0
-
-            saw_vent_chat = any(
-                c["type"] == "ACCUSE"
-                and c.get("args", {}).get("target") == pid
-                and c.get("args", {}).get("reason") == "SAW_VENT"
-                for c in quick_chat_items
-            )
-            saw_vent = 1 if (pm["saw_vent"] or saw_vent_chat) else 0
-
-            chat_entry = chat_by_player.get(pid)
-            if chat_entry is not None:
-                chat_type: str | None = str(chat_entry["type"])
-                imp_travel, wit_contra = self._check_logic_flags_partial_obs(
-                    pid, chat_entry, meeting
-                )
-            else:
-                chat_type = None
-                imp_travel = 0
-                wit_contra = 0
-
-            if pm["seen_ticks"] > 0:
-                time_alone: float | None = round(pm["alone_ticks"] / pm["seen_ticks"], 6)
-                wit_count: int | None = len(pm["witness_ids"])
-            else:
-                time_alone = None
-                wit_count = None
-
-            if include_social_counts:
-                vouches = sum(
-                    1
-                    for c in quick_chat_items
-                    if c["player"] != pid
-                    and c["type"] == "VOUCH"
-                    and c.get("args", {}).get("target") == pid
-                )
-                accusations = sum(
-                    1
-                    for c in quick_chat_items
-                    if c["player"] != pid
-                    and c["type"] == "ACCUSE"
-                    and c.get("args", {}).get("target") == pid
-                )
-            else:
-                vouches = None
-                accusations = None
-
-            rows.append(
-                {
-                    "player_id": pid,
-                    "body_proximity": body_prox,
-                    "reported_body": reported,
-                    "task_bar_discrepancy": pm["task_bar_discrepancy"],
-                    "saw_vent": saw_vent,
-                    "chat_type": chat_type,
-                    "logic_impossible_travel": imp_travel,
-                    "time_alone_ratio": time_alone,
-                    "unique_witnesses_count": wit_count,
-                    "logic_witness_contradiction": wit_contra if chat_entry is not None else None,
-                    "vouches_received": vouches,
-                    "accusations_received": accusations,
-                }
-            )
-        return rows
+    def _run_bayes_vote_for_player(
+        self, player_id: str, tracker: _PlayerObsTracker, vote_obs: dict[str, Any]
+    ) -> tuple[str, dict[str, float]]:
+        assert self.bayes_net is not None
+        assert vote_obs["meeting"] is not None
+        ev_post = tracker.build_evidence_rows(
+            vote_obs,
+            list(vote_obs["meeting"]["quick_chat"]),
+            include_social_counts=True,
+        )
+        post = self.bayes_net.predict_meeting_posterior(
+            ev_post,
+            self_player=player_id,
+            tier=self.bayes_tier,
+            method=self.bayes_method,
+            n_samples=self.bayes_n_samples,
+            seed=self._env_rng.randint(0, 2**31 - 1),
+        )
+        if not post:
+            return ("SKIP", post)
+        best_p = max(post, key=post.get)
+        choice = best_p if post[best_p] >= self.vote_threshold else "SKIP"
+        return (choice, post)
 
     def _resolve_meeting(self, reward_terms: dict[str, float]) -> dict[str, Any]:
         """Resolve `MEETING_CHAT` + `MEETING_VOTE` via Option B two-pass Bayes inference."""
@@ -1004,62 +1118,27 @@ class MiniAmongUsEnv:
         pre_post: dict[str, float] = {}
         post_post: dict[str, float] = {}
 
-        # Phase A (Pass 1): Quick Chat Discussion delegating to AmongUsBayesNet.choose_meeting_chat
+        # Phase A (Pass 1): Quick Chat Discussion
         while self.engine.phase == "MEETING_CHAT":
             speaker = self.engine.current_speaker()
             assert speaker is not None
             sp_obs = self.engine.get_observation(speaker)
-            if (
+            use_agent_bayes = (
                 speaker == self.agent_id
                 and self.meeting_mode == "bayes_net"
                 and sp_obs["my_role"] == "CREWMATE"
-            ):
-                assert self.bayes_net is not None
-                assert sp_obs["meeting"] is not None
-                ev_pre = self._build_meeting_evidence_rows(
-                    sp_obs,
-                    list(sp_obs["meeting"]["quick_chat"]),
-                    include_social_counts=False,
-                )
-                seen_rooms = {
-                    p: str(self._player_mem[p]["last_room"])
-                    for p in self.other_slots
-                    if self._player_mem[p]["seen_ever"]
-                    and self._player_mem[p]["last_room"] in ROOMS
-                }
-                windows = sp_obs["meeting"]["time_windows"]
-                self_room: str | None = None
-                matched_win: str | None = None
-                if windows and self._self_room_visits:
-                    visit_t, visit_rm = self._self_room_visits[-1]
-                    if visit_rm in ROOMS:
-                        self_room = visit_rm
-                        matched_win = windows[-1]
-                        for w_str in windows:
-                            bounds = parse_time_window(w_str)
-                            if bounds and bounds[0] <= visit_t <= bounds[1]:
-                                matched_win = w_str
-                                break
-
-                chat_res = self.bayes_net.choose_meeting_chat(
-                    ev_pre,
-                    self_player=self.agent_id,
-                    tier=self.bayes_tier,
-                    method=self.bayes_method,
-                    n_samples=self.bayes_n_samples,
-                    seed=self._env_rng.randint(0, 2**31 - 1),
-                    sightings=sp_obs["my_recent_sightings"],
-                    seen_rooms=seen_rooms,
-                    self_room=self_room,
-                    time_window=matched_win,
-                    accuse_threshold=self.chat_accuse_threshold,
-                    vouch_threshold=self.chat_vouch_threshold,
-                )
-                pre_post = chat_res["pre_chat_posterior"]
+            )
+            teammate_tr = self._teammate_trackers.get(speaker)
+            if use_agent_bayes or (teammate_tr is not None and sp_obs["my_role"] == "CREWMATE"):
+                tr = self._tracker if use_agent_bayes else teammate_tr
+                assert tr is not None
+                chat_res = self._run_bayes_chat_for_player(speaker, tr, sp_obs)
                 ctype = str(chat_res["chat_type"])
                 cargs = dict(chat_res["args"])
-                agent_chat = (ctype, cargs)
-                agent_chat_text = str(chat_res["text"])
+                if speaker == self.agent_id:
+                    pre_post = chat_res["pre_chat_posterior"]
+                    agent_chat = (ctype, cargs)
+                    agent_chat_text = str(chat_res["text"])
             else:
                 ctype, cargs = choose_bot_chat(sp_obs, self._bot_rng)
                 if speaker == self.agent_id:
@@ -1074,30 +1153,15 @@ class MiniAmongUsEnv:
         is_imp = vote_obs["my_role"] == "IMPOSTOR"
 
         if self.meeting_mode == "bayes_net":
-            assert self.bayes_net is not None
-            ev_post = self._build_meeting_evidence_rows(
-                vote_obs,
-                list(vote_obs["meeting"]["quick_chat"]),
-                include_social_counts=True,
-            )
-            post_post = self.bayes_net.predict_meeting_posterior(
-                ev_post,
-                self_player=self.agent_id,
-                tier=self.bayes_tier,
-                method=self.bayes_method,
-                n_samples=self.bayes_n_samples,
-                seed=self._env_rng.randint(0, 2**31 - 1),
-            )
-            for p in self.other_slots:
-                self.suspicion[p] = float(post_post.get(p, 0.0))
-
             if is_imp:
                 agent_vote = choose_bot_vote(vote_obs, self._bot_rng)
-            elif post_post:
-                best_p = max(post_post, key=post_post.get)
-                agent_vote = best_p if post_post[best_p] >= self.vote_threshold else "SKIP"
+                post_post = {}
             else:
-                agent_vote = "SKIP"
+                agent_vote, post_post = self._run_bayes_vote_for_player(
+                    self.agent_id, self._tracker, vote_obs
+                )
+                for p in self.other_slots:
+                    self.suspicion[p] = float(post_post.get(p, 0.0))
         else:
             agent_vote = choose_bot_vote(vote_obs, self._bot_rng)
             post_post = {
@@ -1111,7 +1175,14 @@ class MiniAmongUsEnv:
             if p == self.agent_id:
                 votes[p] = agent_vote
             else:
-                votes[p] = choose_bot_vote(self.engine.get_observation(p), self._bot_rng)
+                teammate_tr = self._teammate_trackers.get(p)
+                if teammate_tr is not None and self.engine.roles[p] == "CREWMATE":
+                    tm_vote, _ = self._run_bayes_vote_for_player(
+                        p, teammate_tr, self.engine.get_observation(p)
+                    )
+                    votes[p] = tm_vote
+                else:
+                    votes[p] = choose_bot_vote(self.engine.get_observation(p), self._bot_rng)
         self.engine.step_votes(votes)
 
         last_m = self.engine.meetings_log[-1]
@@ -1219,6 +1290,7 @@ class MiniAmongUsEnv:
             "map_time": obs["map_time"],
             "bayes_tier": self.bayes_tier,
             "meeting_mode": self.meeting_mode,
+            "teammates_use_bayes": self.teammates_use_bayes,
             "action_mask": self.get_action_mask(obs),
             "reward_terms": dict(reward_terms),
             "meetings": list(self._meeting_history),
@@ -1258,6 +1330,10 @@ class MiniAmongUsEnv:
             self._active_nav_action = None
             self._active_nav_goal = None
 
+        started_arrived = (
+            1 <= a_idx <= 10
+            and self.follower.is_arrived((float(obs_start["x"]), float(obs_start["y"])), tol=18.0)
+        )
         prev_obs = obs_start
         for sub_i in range(self.frame_skip):
             if self.engine.phase != "MAP" or not prev_obs["is_alive"]:
@@ -1274,11 +1350,23 @@ class MiniAmongUsEnv:
                 "vent": False,
                 "sabotage": False,
             }
-            if 1 <= a_idx <= 10:
+            if a_idx == 1 and not is_imp and (prev_obs["is_doing_task"] or prev_obs["can_start_task"]):
+                # Automatically start & hold stationary channeling once inside task station range
+                if not prev_obs["is_doing_task"]:
+                    agent_inp["interact"] = True
+            elif a_idx == 2 and not is_imp and prev_obs["near_lights_panel"]:
+                # Automatically start & hold stationary breaker repair once inside panel range
+                if sub_i == 0:
+                    agent_inp["interact"] = True
+            elif a_idx == 3 and prev_obs["can_report"]:
+                agent_inp["interact"] = True
+            elif 1 <= a_idx <= 10:
                 if self.follower.is_arrived((float(prev_obs["x"]), float(prev_obs["y"])), tol=18.0):
-                    break
-                keys = self.follower.step_keys((float(prev_obs["x"]), float(prev_obs["y"])))
-                agent_inp.update(keys)
+                    if sub_i > 0 and not started_arrived:
+                        break
+                else:
+                    keys = self.follower.step_keys((float(prev_obs["x"]), float(prev_obs["y"])))
+                    agent_inp.update(keys)
             elif sub_i == 0:
                 if a_idx == 11:
                     agent_inp["interact"] = True
@@ -1308,7 +1396,7 @@ class MiniAmongUsEnv:
             now_obs = self.engine.get_observation(self.agent_id)
 
             if self.engine.phase == "MAP":
-                self._update_memory_from_obs(now_obs)
+                self._update_all_trackers(now_obs)
 
             if not is_imp:
                 done_delta = prev_inc - len(now_obs["incomplete_tasks"])
