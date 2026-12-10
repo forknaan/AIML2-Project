@@ -21,6 +21,7 @@ import argparse
 import csv
 import json
 import math
+import random
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,22 @@ import numpy as np
 import torch
 
 from a2c import A2CConfig, ActorCriticNet, evaluate_policy, load_checkpoint, train_a2c
+from engine import (
+    CORRIDOR_VISUAL_RECTS,
+    CREWMATE_LIGHTS_OUT_VISION,
+    CREWMATE_VISION,
+    EMERGENCY_BUTTON_POS,
+    LIGHTS_PANEL_POS,
+    PLAYERS,
+    ROOM_AABBS,
+    ROOM_CENTERS,
+    TASK_STATIONS,
+    TASKS_PER_CREWMATE,
+    TASKS_WIN_THRESHOLD,
+    VENTS,
+    WORLD_HEIGHT,
+    WORLD_WIDTH,
+)
 from env import ACTION_NAMES, MiniAmongUsEnv
 from social_bayes import AmongUsBayesNet, _parse_binary, format_quick_chat, load_meeting_csv
 
@@ -400,6 +417,587 @@ def simulate_replay_game(
         "frames": frames,
         "meetings": detailed_meetings,
     }
+
+
+def render_replay_html(replay: dict[str, Any], autoplay: bool = True) -> str:
+    """Render an interactive, auto-playing 60 FPS HTML5 Canvas replay viewer for Colab."""
+    uid = f"mau_{int(replay.get('seed', 0))}_{random.SystemRandom().randint(10000, 99999)}"
+    payload = {
+        "world": {
+            "width": WORLD_WIDTH,
+            "height": WORLD_HEIGHT,
+            "vision": CREWMATE_VISION,
+            "lightsOutVision": CREWMATE_LIGHTS_OUT_VISION,
+            "tasksPerCrewmate": TASKS_PER_CREWMATE,
+            "tasksWinThreshold": TASKS_WIN_THRESHOLD,
+            "players": list(PLAYERS),
+            "colors": {
+                "P0": "#ef4444",
+                "P1": "#38bdf8",
+                "P2": "#22c55e",
+                "P3": "#facc15",
+                "P4": "#c084fc",
+            },
+            "rooms": {k: list(v) for k, v in ROOM_AABBS.items()},
+            "roomCenters": {k: list(v) for k, v in ROOM_CENTERS.items()},
+            "corridors": [list(v) for v in CORRIDOR_VISUAL_RECTS.values()],
+            "tasks": [
+                {"x": float(st["x"]), "y": float(st["y"]), "label": str(st["label"])}
+                for st in TASK_STATIONS
+            ],
+            "vents": [{"x": float(v["x"]), "y": float(v["y"])} for v in VENTS],
+            "button": list(EMERGENCY_BUTTON_POS),
+            "lights": list(LIGHTS_PANEL_POS),
+        },
+        "replay": {
+            "bayes_tier": int(replay["bayes_tier"]),
+            "seed": int(replay["seed"]),
+            "policy_source": str(replay["policy_source"]),
+            "agent_id": str(replay["agent_id"]),
+            "impostor_id": str(replay["impostor_id"]),
+            "winner": replay["winner"],
+            "win_reason": replay["win_reason"],
+            "crewmate_win": bool(replay["crewmate_win"]),
+            "tasks_completed_personal": int(replay["tasks_completed_personal"]),
+            "tasks_completed_total": int(replay["tasks_completed_total"]),
+            "voting_accuracy": (
+                None
+                if replay["voting_accuracy"] is None
+                or not math.isfinite(float(replay["voting_accuracy"]))
+                else float(replay["voting_accuracy"])
+            ),
+            "frames": replay["frames"],
+            "meetings": replay["meetings"],
+        },
+        "autoplay": bool(autoplay),
+    }
+    safe_json = json.dumps(payload, separators=(",", ":")).replace("</", "<\\/")
+
+    return f"""
+<div id="{uid}_root" style="font-family:Inter,system-ui,-apple-system,sans-serif;background:#0b1220;color:#e2e8f0;border:1px solid #1e293b;border-radius:14px;padding:14px;max-width:1100px;box-sizing:border-box;">
+  <style>
+    #{uid}_root * {{ box-sizing:border-box; }}
+    #{uid}_wrap {{ display:flex;flex-wrap:wrap;gap:14px;align-items:stretch; }}
+    #{uid}_stage {{ flex:1 1 640px;min-width:300px;display:flex;flex-direction:column;gap:8px; }}
+    #{uid}_canvas {{ width:100%;height:auto;border-radius:10px;border:1px solid #334155;background:#050914;display:block; }}
+    #{uid}_ctrl {{ display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#111b2e;border:1px solid #1e293b;border-radius:10px;padding:8px 10px;font-size:12px; }}
+    #{uid}_ctrl button {{ background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:7px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer; }}
+    #{uid}_ctrl button:hover {{ background:#334155; }}
+    #{uid}_ctrl button.active {{ background:#2563eb;border-color:#60a5fa; }}
+    #{uid}_hud {{ flex:1 1 320px;min-width:280px;max-height:515px;overflow-y:auto;background:#111b2e;border:1px solid #1e293b;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px; }}
+    .{uid}_card {{ background:#0b1324;border:1px solid #1e293b;border-radius:8px;padding:9px 10px; }}
+    .{uid}_chat {{ background:#162033;border-radius:7px;padding:6px 8px;margin-top:5px;font-size:12px;line-height:1.35; }}
+  </style>
+  <div id="{uid}_wrap">
+    <div id="{uid}_stage">
+      <canvas id="{uid}_canvas" width="900" height="600"></canvas>
+      <div id="{uid}_ctrl">
+        <button id="{uid}_play" type="button">Pause</button>
+        <button id="{uid}_restart" type="button">Restart</button>
+        <button id="{uid}_nextm" type="button">Next Meeting</button>
+        <span style="color:#94a3b8;margin-left:2px;">Speed:</span>
+        <button class="{uid}_spd" data-spd="0.5" type="button">0.5x</button>
+        <button class="{uid}_spd active" data-spd="1" type="button">1x</button>
+        <button class="{uid}_spd" data-spd="2" type="button">2x</button>
+        <button class="{uid}_spd" data-spd="4" type="button">4x</button>
+        <input id="{uid}_scrub" type="range" min="0" max="1" step="0.05" value="0" style="flex:1 1 120px;accent-color:#38bdf8;cursor:pointer;">
+        <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#cbd5e1;user-select:none;">
+          <input id="{uid}_reveal" type="checkbox" checked style="accent-color:#f43f5e;">Reveal Impostor
+        </label>
+      </div>
+    </div>
+    <div id="{uid}_hud">
+      <div id="{uid}_header" class="{uid}_card"></div>
+      <div id="{uid}_susp" class="{uid}_card"></div>
+      <div id="{uid}_meetings" class="{uid}_card"></div>
+    </div>
+  </div>
+</div>
+<script>
+(() => {{
+  const DATA = {safe_json};
+  const W = DATA.world;
+  const R = DATA.replay;
+  const frames = R.frames || [];
+  if (!frames.length) return;
+
+  const canvas = document.getElementById("{uid}_canvas");
+  const ctx = canvas.getContext("2d");
+  const playBtn = document.getElementById("{uid}_play");
+  const restartBtn = document.getElementById("{uid}_restart");
+  const nextMBtn = document.getElementById("{uid}_nextm");
+  const scrub = document.getElementById("{uid}_scrub");
+  const revealBox = document.getElementById("{uid}_reveal");
+  const hdrEl = document.getElementById("{uid}_header");
+  const suspEl = document.getElementById("{uid}_susp");
+  const meetEl = document.getElementById("{uid}_meetings");
+  const spdBtns = Array.from(document.querySelectorAll(".{uid}_spd"));
+
+  scrub.max = String(Math.max(1, frames.length - 1));
+  const sx = canvas.width / W.width;
+  const sy = canvas.height / W.height;
+
+  // Deterministic background stars
+  const stars = Array.from({{ length: 65 }}, (_, i) => ({{
+    x: ((i * 197 + 53) % W.width) * sx,
+    y: ((i * 313 + 97) % W.height) * sy,
+    r: 0.8 + (i % 3) * 0.55,
+    a: 0.25 + (i % 5) * 0.13,
+  }}));
+
+  // Map each meeting to its exact frame index
+  const meetingEvents = (R.meetings || []).map((m, idx) => {{
+    let fi = frames.findIndex((f, k) => k > 0 && f.t >= m.t_called - 1e-6);
+    if (fi < 0) fi = frames.length - 1;
+    return {{ m, idx, fi }};
+  }});
+
+  let playhead = 0.0;
+  let playing = Boolean(DATA.autoplay);
+  let speed = 1.0;
+  let meetingHold = 0.0;
+  let activeMeetingOverlay = null;
+  let shownMeetings = new Set();
+  let lastTs = null;
+  let animTick = 0;
+
+  function esc(s) {{
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }}
+
+  function lerp(a, b, t) {{ return a + (b - a) * t; }}
+
+  function setPlayState(val) {{
+    playing = val;
+    playBtn.textContent = playing ? "Pause" : "Play";
+  }}
+  setPlayState(playing);
+
+  spdBtns.forEach((b) => {{
+    b.addEventListener("click", () => {{
+      speed = parseFloat(b.dataset.spd || "1");
+      spdBtns.forEach((x) => x.classList.toggle("active", x === b));
+    }});
+  }});
+
+  playBtn.addEventListener("click", () => {{
+    if (playhead >= frames.length - 1) {{
+      playhead = 0.0;
+      shownMeetings.clear();
+      activeMeetingOverlay = null;
+      meetingHold = 0.0;
+    }}
+    setPlayState(!playing);
+  }});
+
+  restartBtn.addEventListener("click", () => {{
+    playhead = 0.0;
+    meetingHold = 0.0;
+    activeMeetingOverlay = null;
+    shownMeetings.clear();
+    scrub.value = "0";
+    setPlayState(true);
+  }});
+
+  nextMBtn.addEventListener("click", () => {{
+    const nextEv = meetingEvents.find((ev) => ev.fi > Math.floor(playhead) + 1) || meetingEvents[0];
+    if (!nextEv) return;
+    playhead = nextEv.fi;
+    scrub.value = String(playhead);
+    activeMeetingOverlay = nextEv.m;
+    meetingHold = 2.6;
+    shownMeetings.add(nextEv.idx);
+    updateHud(frames[nextEv.fi]);
+  }});
+
+  scrub.addEventListener("input", () => {{
+    playhead = parseFloat(scrub.value || "0");
+    meetingHold = 0.0;
+    activeMeetingOverlay = null;
+    shownMeetings.clear();
+    for (const ev of meetingEvents) {{
+      if (ev.fi <= playhead + 0.5) shownMeetings.add(ev.idx);
+    }}
+    updateHud(frames[Math.min(frames.length - 1, Math.round(playhead))]);
+  }});
+
+  function drawCrewmate(x, y, color, opts) {{
+    const r = opts.isMe ? 13 : 11;
+    const bob = opts.moving ? Math.sin(animTick * 0.35 + opts.phase) * 2.1 : 0;
+    const cy = y + bob;
+    ctx.save();
+
+    if (opts.isMe) {{
+      ctx.beginPath();
+      ctx.arc(x, cy, r + 6, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255,255,255,0.85)";
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    }}
+    if (opts.showImp) {{
+      ctx.beginPath();
+      ctx.arc(x, cy, r + 9, 0, Math.PI * 2);
+      ctx.strokeStyle = "#f43f5e";
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }}
+    if (opts.doingTask) {{
+      const prog = (animTick % 40) / 40;
+      ctx.beginPath();
+      ctx.arc(x, cy, r + 6, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
+      ctx.strokeStyle = "#facc15";
+      ctx.lineWidth = 3.0;
+      ctx.stroke();
+    }}
+
+    // Backpack
+    ctx.fillStyle = color;
+    ctx.strokeStyle = "#090d16";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(x - r - 4, cy - r * 0.45, 6, r * 0.95, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Main bean body
+    ctx.beginPath();
+    ctx.roundRect(x - r * 0.78, cy - r * 0.95, r * 1.56, r * 1.9, [r * 0.78, r * 0.78, 5, 5]);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.stroke();
+
+    // Reflective visor
+    ctx.beginPath();
+    ctx.roundRect(x - r * 0.1, cy - r * 0.58, r * 0.85, r * 0.55, 4);
+    ctx.fillStyle = "#bae6fd";
+    ctx.fill();
+    ctx.strokeStyle = "#0c4a6e";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Label
+    ctx.font = (opts.isMe ? "bold 11px" : "600 10px") + " Inter,system-ui,sans-serif";
+    ctx.textAlign = "center";
+    const lbl = opts.pid + (opts.isMe ? " (YOU)" : "") + (opts.showImp ? " [IMP]" : "") + (opts.doingTask ? " [TASK]" : "");
+    ctx.fillStyle = "rgba(5,9,20,0.75)";
+    const tw = ctx.measureText(lbl).width + 8;
+    ctx.fillRect(x - tw / 2, cy - r - 18, tw, 13);
+    ctx.fillStyle = opts.showImp ? "#fda4af" : (opts.isMe ? "#ffffff" : "#e2e8f0");
+    ctx.fillText(lbl, x, cy - r - 8);
+    ctx.restore();
+  }}
+
+  function drawDeadBody(x, y, victim) {{
+    const col = W.colors[victim] || "#ef4444";
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, 16, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(239,68,68,0.22)";
+    ctx.fill();
+    ctx.fillStyle = col;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(x, y + 3, 11, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = "#fca5a5";
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(x - 6, y - 6); ctx.lineTo(x + 6, y + 6);
+    ctx.moveTo(x + 6, y - 6); ctx.lineTo(x - 6, y + 6);
+    ctx.stroke();
+    ctx.font = "bold 10px Inter,system-ui,sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#fca5a5";
+    ctx.fillText(victim + " DEAD", x, y - 13);
+    ctx.restore();
+  }}
+
+  let lastHudBucket = -1;
+  function updateHud(fr) {{
+    const winBg = R.crewmate_win ? "#064e3b" : "#4c0519";
+    const winFg = R.crewmate_win ? "#34d399" : "#fb7185";
+    const winTxt = R.winner ? (R.winner + " WIN (" + R.win_reason + ")") : "IN PROGRESS";
+    const voteTxt = R.voting_accuracy === null ? "N/A" : Math.round(R.voting_accuracy * 100) + "%";
+    const pct = Math.min(100, Math.round((fr.tasks_completed_total / W.tasksWinThreshold) * 100));
+
+    hdrEl.innerHTML =
+      `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+         <span style="font-weight:700;font-size:13px;color:#f8fafc;">Evidence E${{R.bayes_tier}} &middot; Seed ${{R.seed}}</span>
+         <span style="background:${{winBg}};color:${{winFg}};padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;">${{esc(winTxt)}}</span>
+       </div>
+       <div style="font-size:11px;color:#94a3b8;margin-top:4px;">Model: <b style="color:#cbd5e1;">${{esc(R.policy_source)}}</b></div>
+       <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-top:6px;color:#cbd5e1;">
+         <span>Time: <b>${{fr.t.toFixed(1)}}s</b> (R${{fr.round}})</span>
+         <span>Personal: <b>${{R.tasks_completed_personal}}/${{W.tasksPerCrewmate}}</b></span>
+         <span>Votes: <b>${{voteTxt}}</b></span>
+       </div>
+       <div style="margin-top:6px;">
+         <div style="display:flex;justify-content:space-between;font-size:11px;color:#94a3b8;margin-bottom:2px;">
+           <span>Team Tasks</span><span><b>${{fr.tasks_completed_total}}/${{W.tasksWinThreshold}}</b></span>
+         </div>
+         <div style="height:7px;background:#1e293b;border-radius:999px;overflow:hidden;">
+           <div style="width:${{pct}}%;height:100%;background:linear-gradient(90deg,#22c55e,#38bdf8);"></div>
+         </div>
+       </div>
+       <div style="margin-top:6px;font-size:11.5px;color:#94a3b8;">
+         Agent Action (${{R.agent_id}}): <span style="background:#172554;color:#93c5fd;padding:1px 6px;border-radius:5px;font-family:monospace;">${{esc(fr.agent_action)}}</span>
+       </div>`;
+
+    const reveal = revealBox.checked;
+    const others = W.players.filter((p) => p !== R.agent_id);
+    let suspHtml = `<div style="font-weight:700;font-size:12px;color:#cbd5e1;margin-bottom:6px;">Live Suspicion (${{R.agent_id}}'s View)</div>`;
+    for (const p of others) {{
+      const val = Math.round((fr.suspicion && fr.suspicion[p] ? fr.suspicion[p] : 0) * 100);
+      const isDead = !(fr.alive || []).includes(p);
+      const isImp = reveal && p === R.impostor_id;
+      const barCol = isImp ? "#f43f5e" : (W.colors[p] || "#38bdf8");
+      suspHtml +=
+        `<div style="margin-bottom:5px;opacity:${{isDead ? 0.45 : 1}};">
+           <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px;">
+             <span><b style="color:${{W.colors[p]}};">${{p}}</b>${{isImp ? ' <span style="color:#fb7185;">(IMP)</span>' : ''}}${{isDead ? ' (DEAD)' : ''}}</span>
+             <span>${{val}}%</span>
+           </div>
+           <div style="height:6px;background:#1e293b;border-radius:999px;overflow:hidden;">
+             <div style="width:${{val}}%;height:100%;background:${{barCol}};"></div>
+           </div>
+         </div>`;
+    }}
+    suspEl.innerHTML = suspHtml;
+
+    const visibleMeetings = (R.meetings || []).filter((m) => m.t_called <= fr.t + 1e-6);
+    if (!visibleMeetings.length) {{
+      meetEl.innerHTML = `<div style="font-weight:700;font-size:12px;color:#cbd5e1;">Meetings & Quick Chat</div><div style="font-size:11.5px;color:#64748b;margin-top:4px;">No meetings called yet in playback...</div>`;
+    }} else {{
+      let mh = `<div style="font-weight:700;font-size:12px;color:#cbd5e1;margin-bottom:4px;">Meetings & Quick Chat (${{visibleMeetings.length}})</div>`;
+      for (const m of visibleMeetings) {{
+        const trig = m.victim ? `Body: ${{m.victim}} (${{m.body_zone || ""}})` : "Emergency Button";
+        mh += `<div style="border-top:1px solid #1e293b;padding-top:6px;margin-top:6px;">
+          <div style="font-size:11.5px;font-weight:700;color:#fbbf24;">M#${{m.meeting_id}} @ ${{m.t_called.toFixed(1)}}s &middot; ${{esc(m.caller)}} (${{esc(trig)}})</div>`;
+        for (const ln of (m.chat_lines || [])) {{
+          const tag = (ln.is_rl_agent ? " [YOU]" : "") + (reveal && ln.player === R.impostor_id ? " [IMP]" : "");
+          mh += `<div class="${{uid}}_chat"><b style="color:${{W.colors[ln.player] || '#e2e8f0'}};">${{ln.player}}${{esc(tag)}}:</b> "${{esc(ln.text)}}"</div>`;
+        }}
+        const votes = Object.entries(m.votes || {{}}).sort().map(([v, tg]) => `${{v}}->${{tg}}`).join(", ");
+        const ej = m.ejected ? `${{m.ejected}} (${{m.ejected_role}})` : "Nobody (Skip/Tie)";
+        mh += `<div style="font-size:11px;color:#94a3b8;margin-top:4px;">Votes: ${{esc(votes)}}<br>Ejected: <b style="color:#f8fafc;">${{esc(ej)}}</b></div></div>`;
+      }}
+      meetEl.innerHTML = mh;
+    }}
+  }}
+
+  function renderFrame() {{
+    const i0 = Math.min(frames.length - 1, Math.floor(playhead));
+    const i1 = Math.min(frames.length - 1, i0 + 1);
+    const alpha = Math.max(0, Math.min(1, playhead - i0));
+    const f0 = frames[i0];
+    const f1 = frames[i1];
+    const fCur = alpha < 0.5 ? f0 : f1;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#050914";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    for (const s of stars) {{
+      ctx.fillStyle = `rgba(226,232,240,${{s.a}})`;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }}
+
+    // Corridors
+    ctx.lineWidth = 1.4;
+    for (const [x1, y1, x2, y2] of W.corridors) {{
+      ctx.fillStyle = "#152238";
+      ctx.strokeStyle = "#334155";
+      ctx.fillRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy);
+      ctx.strokeRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy);
+    }}
+
+    // Rooms
+    for (const [name, box] of Object.entries(W.rooms)) {{
+      const [x1, y1, x2, y2] = box;
+      ctx.fillStyle = "#1b2a44";
+      ctx.strokeStyle = "#475569";
+      ctx.lineWidth = 2.0;
+      ctx.fillRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy);
+      ctx.strokeRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy);
+      const [rcx] = W.roomCenters[name];
+      ctx.font = "bold 10px Inter,system-ui,sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillText(name.toUpperCase(), rcx * sx, y1 * sy + 15);
+    }}
+
+    // Tasks, Vents, Button, Lights
+    for (const st of W.tasks) {{
+      ctx.fillStyle = "#facc15";
+      ctx.strokeStyle = "#422006";
+      ctx.lineWidth = 1;
+      ctx.fillRect(st.x * sx - 4, st.y * sy - 4, 8, 8);
+      ctx.strokeRect(st.x * sx - 4, st.y * sy - 4, 8, 8);
+    }}
+    for (const v of W.vents) {{
+      ctx.fillStyle = "#a855f7";
+      ctx.beginPath();
+      ctx.moveTo(v.x * sx, v.y * sy - 5);
+      ctx.lineTo(v.x * sx - 5, v.y * sy + 4);
+      ctx.lineTo(v.x * sx + 5, v.y * sy + 4);
+      ctx.closePath();
+      ctx.fill();
+    }}
+    ctx.fillStyle = "#ef4444";
+    ctx.beginPath();
+    ctx.arc(W.button[0] * sx, W.button[1] * sy, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fb923c";
+    ctx.fillRect(W.lights[0] * sx - 6, W.lights[1] * sy - 6, 12, 12);
+
+    // Agent vision circle
+    const mePos0 = f0.positions[R.agent_id];
+    const mePos1 = f1.positions[R.agent_id] || mePos0;
+    if (mePos0 && mePos1) {{
+      const vx = lerp(mePos0[0], mePos1[0], alpha) * sx;
+      const vy = lerp(mePos0[1], mePos1[1], alpha) * sy;
+      const vr = (fCur.lights_out ? W.lightsOutVision : W.vision) * sx;
+      const grad = ctx.createRadialGradient(vx, vy, 8, vx, vy, vr);
+      grad.addColorStop(0, fCur.lights_out ? "rgba(239,68,68,0.16)" : "rgba(56,189,248,0.14)");
+      grad.addColorStop(1, "rgba(56,189,248,0.0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(vx, vy, vr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = fCur.lights_out ? "rgba(248,113,113,0.45)" : "rgba(56,189,248,0.28)";
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([5, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }}
+
+    // Bodies
+    for (const [bx, by, vic] of (fCur.bodies || [])) {{
+      drawDeadBody(bx * sx, by * sy, vic);
+    }}
+
+    // Alive Players (smoothly interpolated)
+    const reveal = revealBox.checked;
+    W.players.forEach((pid, pIdx) => {{
+      const p0 = f0.positions[pid];
+      if (!p0) return;
+      const p1 = f1.positions[pid] || p0;
+      const px = lerp(p0[0], p1[0], alpha) * sx;
+      const py = lerp(p0[1], p1[1], alpha) * sy;
+      const moving = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 0.5;
+      drawCrewmate(px, py, W.colors[pid] || "#38bdf8", {{
+        pid,
+        isMe: pid === R.agent_id,
+        showImp: reveal && pid === R.impostor_id,
+        doingTask: Boolean(fCur.doing_task && fCur.doing_task[pid]),
+        moving,
+        phase: pIdx * 1.3,
+      }});
+    }});
+
+    // Lights sabotaged top alert
+    if (fCur.lights_out) {{
+      ctx.fillStyle = "rgba(185,28,28,0.85)";
+      ctx.fillRect(canvas.width / 2 - 95, 10, 190, 24);
+      ctx.font = "bold 12px Inter,system-ui,sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#fef2f2";
+      ctx.fillText("LIGHTS SABOTAGED!", canvas.width / 2, 26);
+    }}
+
+    // Meeting Overlay Card during meeting hold
+    if (activeMeetingOverlay && meetingHold > 0) {{
+      const m = activeMeetingOverlay;
+      ctx.fillStyle = "rgba(2,6,23,0.78)";
+      ctx.fillRect(canvas.width / 2 - 225, canvas.height / 2 - 75, 450, 150);
+      ctx.strokeStyle = m.victim ? "#ef4444" : "#facc15";
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(canvas.width / 2 - 225, canvas.height / 2 - 75, 450, 150);
+      ctx.textAlign = "center";
+      ctx.font = "bold 18px Inter,system-ui,sans-serif";
+      ctx.fillStyle = m.victim ? "#fca5a5" : "#fde047";
+      ctx.fillText(m.victim ? "DEAD BODY REPORTED!" : "EMERGENCY MEETING CALLED!", canvas.width / 2, canvas.height / 2 - 36);
+      ctx.font = "13px Inter,system-ui,sans-serif";
+      ctx.fillStyle = "#e2e8f0";
+      const sub = m.victim ? `${{m.caller}} found ${{m.victim}} in ${{m.body_zone || "unknown"}}` : `${{m.caller}} pressed the Emergency Button`;
+      ctx.fillText(sub, canvas.width / 2, canvas.height / 2 - 8);
+      ctx.font = "bold 14px Inter,system-ui,sans-serif";
+      ctx.fillStyle = m.ejected ? "#38bdf8" : "#94a3b8";
+      const ej = m.ejected ? `Voted out: ${{m.ejected}} (${{m.ejected_role}})` : "Outcome: Nobody ejected (Tie / Skip)";
+      ctx.fillText(ej, canvas.width / 2, canvas.height / 2 + 24);
+      ctx.font = "11px Inter,system-ui,sans-serif";
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillText("See Quick Chat messages & votes on the right ->", canvas.width / 2, canvas.height / 2 + 52);
+    }} else if (playhead >= frames.length - 1.05 && R.winner) {{
+      ctx.fillStyle = "rgba(2,6,23,0.76)";
+      ctx.fillRect(canvas.width / 2 - 195, canvas.height - 68, 390, 50);
+      ctx.strokeStyle = R.crewmate_win ? "#10b981" : "#f43f5e";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(canvas.width / 2 - 195, canvas.height - 68, 390, 50);
+      ctx.textAlign = "center";
+      ctx.font = "bold 16px Inter,system-ui,sans-serif";
+      ctx.fillStyle = R.crewmate_win ? "#34d399" : "#fb7185";
+      ctx.fillText(`${{R.winner}} WIN!`, canvas.width / 2, canvas.height - 46);
+      ctx.font = "11.5px Inter,system-ui,sans-serif";
+      ctx.fillStyle = "#cbd5e1";
+      ctx.fillText(`Reason: ${{R.win_reason}}`, canvas.width / 2, canvas.height - 27);
+    }}
+
+    const bucket = Math.floor(playhead);
+    if (bucket !== lastHudBucket) {{
+      lastHudBucket = bucket;
+      updateHud(fCur);
+    }}
+  }}
+
+  revealBox.addEventListener("change", () => updateHud(frames[Math.min(frames.length - 1, Math.round(playhead))]));
+
+  function tick(ts) {{
+    if (lastTs === null) lastTs = ts;
+    const dt = Math.min(0.1, (ts - lastTs) / 1000.0);
+    lastTs = ts;
+    animTick += 1;
+
+    if (playing) {{
+      if (meetingHold > 0) {{
+        meetingHold -= dt * Math.max(0.75, speed * 0.75);
+        if (meetingHold <= 0) {{
+          meetingHold = 0;
+          activeMeetingOverlay = null;
+        }}
+      }} else {{
+        const prevP = playhead;
+        playhead = Math.min(frames.length - 1, playhead + dt * 5.0 * speed);
+        for (const ev of meetingEvents) {{
+          if (!shownMeetings.has(ev.idx) && prevP < ev.fi && playhead >= ev.fi) {{
+            playhead = ev.fi;
+            activeMeetingOverlay = ev.m;
+            meetingHold = 2.4;
+            shownMeetings.add(ev.idx);
+            break;
+          }}
+        }}
+        scrub.value = String(playhead);
+        if (playhead >= frames.length - 1) {{
+          setPlayState(false);
+        }}
+      }}
+    }}
+
+    renderFrame();
+    requestAnimationFrame(tick);
+  }}
+
+  updateHud(frames[0]);
+  requestAnimationFrame(tick);
+}})();
+</script>
+""".strip()
 
 
 def main() -> None:

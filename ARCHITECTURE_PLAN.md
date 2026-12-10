@@ -415,6 +415,7 @@ Directly answers the Experimental Question across **5 random training seeds per 
    * **Training Convergence Speed** (steps to target rolling return/win-rate + smoothed learning curves with mean $\pm$ std error bands)
 2. **Human Social Audit (`GroupKFold` by `game_id` on ~200 human games):** Evaluate `AmongUsBayesNet` (LWS across `E1`–`E4`) on **ROC-AUC, PR-AUC, F1, Brier Score, Log-Loss, and Top-1 Meeting Identification Accuracy**, plus an LWS convergence plot against the exact inference reference and printed human MAP CPT tables.
 3. **Motion Planning Audit:** RRT\* collision rate (`0%` target), path length ratio vs. shortest doorway path, and replanning latency (ms).
+4. **Live Replay & Colab Visualization (`simulate_replay_game`, `render_replay_html`):** Generates full 5 Hz game trajectories + Option B two-pass meeting transcripts and renders an interactive 60 FPS HTML5 Canvas replay viewer (auto-playing map sprites, vision radius, lights sabotage alerts, live suspicion bars, and Quick Chat log) inline inside Google Colab.
 
 ---
 
