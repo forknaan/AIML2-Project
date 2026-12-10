@@ -1,0 +1,18 @@
+{
+  "bayes_tier": 1,
+  "seed": 2,
+  "train_episodes": 150,
+  "total_steps": 7431,
+  "win_rate": 0.1667,
+  "win_by_ejection_rate": 0.1667,
+  "win_by_tasks_rate": 0.0,
+  "voting_accuracy": 0.3846,
+  "top1_meeting_acc": 0.3846,
+  "mean_return": -8.074,
+  "mean_tasks_completed": 0.1,
+  "mean_steps": 44.4,
+  "episodes_to_target_winrate": 21,
+  "steps_to_target_winrate": 1131,
+  "episodes_to_target_return": "",
+  "steps_to_target_return": ""
+}

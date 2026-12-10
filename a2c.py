@@ -29,6 +29,7 @@ import csv
 from dataclasses import asdict, dataclass
 import math
 from pathlib import Path
+import time
 from typing import Any
 
 import numpy as np
@@ -218,6 +219,7 @@ def train_a2c(
     metrics_csv_path: str | Path | None = None,
     checkpoint_path: str | Path | None = None,
     log_every: int = 25,
+    log_interval_sec: float = 20.0,
 ) -> dict[str, Any]:
     """Train Crewmate `ActorCriticNet` via single-process n-step A2C (Mnih et al., 2016)."""
     if n_episodes <= 0:
@@ -235,6 +237,7 @@ def train_a2c(
 
     episode_logs: list[dict[str, Any]] = []
     global_steps = 0
+    last_log_t = time.perf_counter()
 
     for ep in range(1, n_episodes + 1):
         obs, info = env.reset(seed=seed * 10000 + ep)
@@ -324,15 +327,20 @@ def train_a2c(
         }
         episode_logs.append(rec)
 
-        if log_every > 0 and (ep % log_every == 0 or ep == n_episodes):
+        now_t = time.perf_counter()
+        periodic_hit = log_every > 0 and (ep == 1 or ep % log_every == 0 or ep == n_episodes)
+        timer_hit = log_interval_sec > 0 and (now_t - last_log_t) >= log_interval_sec
+        if periodic_hit or timer_hit:
             recent = episode_logs[max(0, ep - 20) :]
             r_win = 100.0 * float(np.mean([r["crewmate_win"] for r in recent]))
             r_ret = float(np.mean([r["episode_return"] for r in recent]))
             print(
                 f"  [E{env.bayes_tier} seed={seed}] ep {ep:3d}/{n_episodes} | "
                 f"steps={global_steps:5d} | win(20)={r_win:5.1f}% | "
-                f"ret(20)={r_ret:6.2f} | H={rec['entropy']:.3f}"
+                f"ret(20)={r_ret:6.2f} | H={rec['entropy']:.3f}",
+                flush=True,
             )
+            last_log_t = now_t
 
     if metrics_csv_path is not None:
         csv_p = Path(metrics_csv_path)
@@ -366,6 +374,7 @@ def evaluate_policy(
     n_episodes: int = 30,
     seed: int = 10000,
     greedy: bool = False,
+    log_interval_sec: float = 20.0,
 ) -> dict[str, Any]:
     """Evaluate a trained Crewmate A2C policy across `n_episodes` held-out games."""
     was_training = net.training
@@ -381,6 +390,7 @@ def evaluate_policy(
     vote_total = 0
     top1_hits = 0
     top1_total = 0
+    last_log_t = time.perf_counter()
 
     for ep in range(1, n_episodes + 1):
         obs, info = env.reset(seed=seed + ep)
@@ -412,6 +422,15 @@ def evaluate_policy(
                 top1_total += 1
                 if m["top1_correct"]:
                     top1_hits += 1
+
+        now_t = time.perf_counter()
+        if log_interval_sec > 0 and (now_t - last_log_t) >= log_interval_sec:
+            print(
+                f"  [EVAL progress E{env.bayes_tier}] ep {ep:3d}/{n_episodes} | "
+                f"win={100.0 * wins / ep:5.1f}% | mean_ret={np.mean(returns):6.2f}",
+                flush=True,
+            )
+            last_log_t = now_t
 
     if was_training:
         net.train()

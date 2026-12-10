@@ -264,7 +264,9 @@ $$
 
   5. Run `optimizer.zero_grad()`, `loss.backward()`, gradient norm clipping, and `optimizer.step()`.
 * **Convergence Telemetry Logged Every Episode (`metrics_log.csv`):**
-  `global_steps`, `episode`, `bayes_tier`, `episode_return`, `crewmate_win`, `win_reason`, `voting_accuracy`, `tasks_completed`, `steps_to_target_winrate`.
+  `global_steps`, `episode`, `bayes_tier`, `episode_return`, `crewmate_win`, `win_reason`, `voting_accuracy`, `tasks_completed`, `steps_to_target_winrate`. Both `train_a2c` and `evaluate_policy` enforce wall-clock progress heartbeats (`log_interval_sec=20.0`, `flush=True`) alongside episode-based `log_every`, ensuring Google Colab long runs emit visible updates well within `< 30` seconds even on CPU.
+* **Notebook Execution Modes (`Mini_Among_Us_Project_Colab.ipynb`):**
+  Default **`LONG_RUN = False`** and **`MOUNT_GOOGLE_DRIVE = False`** load the repository's committed `models/human_bayes_net.json` and pre-trained `results/e1_e4_sweep_v3/` checkpoints, running a fast live train + held-out test pass across all tiers (`< 2` min with zero Drive permissions needed). Switching **`LONG_RUN = True`** retrains `E1`–`E4` from scratch with `resume=False` and `<= 20s` heartbeat progress logging.
 
 ---
 

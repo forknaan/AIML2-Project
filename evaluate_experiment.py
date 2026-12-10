@@ -175,7 +175,8 @@ def run_tier_sweep(
 
     print(
         f"Starting E{min(tiers)}-E{max(tiers)} sweep | preset={preset} | "
-        f"episodes={ep_budget} | seeds={seed_list} | eval_episodes={eval_budget} | out={out_dir}"
+        f"episodes={ep_budget} | seeds={seed_list} | eval_episodes={eval_budget} | out={out_dir}",
+        flush=True,
     )
 
     for tier in tiers:
@@ -194,13 +195,14 @@ def run_tier_sweep(
                     loaded_existing = True
                     print(
                         f"[RESUMED] Tier E{tier} seed={seed} "
-                        f"(win={cached_eval['win_rate']:.3f}, vote={cached_eval['voting_accuracy']})"
+                        f"(win={cached_eval['win_rate']:.3f}, vote={cached_eval['voting_accuracy']})",
+                        flush=True,
                     )
 
             if loaded_existing:
                 continue
 
-            print(f"\n>>> Training Crewmate A2C | Tier E{tier} | seed={seed}")
+            print(f"\n>>> Training Crewmate A2C | Tier E{tier} | seed={seed}", flush=True)
             train_env = MiniAmongUsEnv(
                 role_mode="crewmate",
                 bayes_tier=tier,
@@ -218,6 +220,7 @@ def run_tier_sweep(
                 metrics_csv_path=ep_csv,
                 checkpoint_path=ckpt_pt,
                 log_every=log_every,
+                log_interval_sec=20.0,
             )
             ep_logs = train_res["episode_logs"]
             conv = _compute_convergence_stats(ep_logs)
@@ -232,7 +235,11 @@ def run_tier_sweep(
                 seed=50000 + seed * 100 + tier,
             )
             ev = evaluate_policy(
-                train_res["net"], eval_env, n_episodes=eval_budget, seed=60000 + seed * 100 + tier
+                train_res["net"],
+                eval_env,
+                n_episodes=eval_budget,
+                seed=60000 + seed * 100 + tier,
+                log_interval_sec=20.0,
             )
 
             eval_row = {
@@ -256,7 +263,8 @@ def run_tier_sweep(
             print(
                 f"  [EVAL E{tier} seed={seed}] win={ev['win_rate']:.3f} "
                 f"(eject={ev['win_by_ejection_rate']:.3f}, tasks={ev['win_by_tasks_rate']:.3f}) | "
-                f"vote_acc={ev['voting_accuracy']} | ret={ev['mean_return']:.2f}"
+                f"vote_acc={ev['voting_accuracy']} | ret={ev['mean_return']:.2f}",
+                flush=True,
             )
 
     all_ep_csv = out_dir / "all_episodes.csv"
